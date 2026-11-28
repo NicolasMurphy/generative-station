@@ -238,7 +238,7 @@
 <script>
   // First commit. "This run" resets whenever the stream restarts.
   const ON_AIR_SINCE = Date.UTC(2026, 4, 20);
-  let clockOffset = 0;       // the server's clock minus this device's, in ms
+  let clockOffset = null;    // the server's clock minus this device's, in ms
   let streamStarted = null;  // ms since the epoch, from the server
 
   const byId = (id) => document.getElementById(id);
@@ -255,8 +255,13 @@
     byId('run-line').hidden = streamStarted === null;
     if (streamStarted !== null) byId('this-run').textContent = elapsed(now - streamStarted);
   }
-  tickClocks();
-  setInterval(tickClocks, 1000);
+  // Tick as each second starts on the server's clock. Ticking at any other
+  // moment, a stats update could step the clocks between ticks: one second
+  // shown for a tenth of a second, the next for nearly two.
+  (function tick() {
+    tickClocks();
+    setTimeout(tick, 1000 - ((Date.now() + clockOffset) % 1000));
+  })();
 
   function showVisits(count) {
     if (typeof count !== 'number') return;
@@ -356,7 +361,11 @@
       if (!r.ok) return;
       const d = await r.json();
       window.stationStats = d;
-      clockOffset = d.now * 1000 - Date.now();
+      // Each answer is late by however long it took to arrive, so the largest
+      // offset seen is the nearest. Keeping it stops the clocks shifting with
+      // every answer; a second or more away means this device's clock was reset.
+      const offset = d.now * 1000 - Date.now();
+      if (clockOffset === null || offset > clockOffset || clockOffset - offset > 1000) clockOffset = offset;
       streamStarted = typeof d.stream_started === 'number' ? d.stream_started * 1000 : null;
       const c = d.compound;
       const playing = c
