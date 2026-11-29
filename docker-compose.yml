@@ -79,6 +79,7 @@ services:
       SC_HOST: station
       SC_PORT: "57120"
       DEBOUNCE_SECONDS: "30"
+      RANDOM_PICKS: ${RANDOM_PICKS:-1}
     volumes:
       # the visit counter, the only state that outlives a container
       - picker_data:/data

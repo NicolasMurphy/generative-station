@@ -25,6 +25,9 @@ secret=$(sed -n 's/^STATION_WEBHOOK_SECRET=//p' .env)
 # Plain HTTP on localhost, so Caddy does not ask for a real certificate.
 STATION_SITE="${STATION_SITE:-http://localhost}"
 export STATION_SITE
+# No random compounds: the checks below decide what plays, and a deploy must
+# not depend on the converter being up.
+export RANDOM_PICKS=0
 site=http://localhost
 
 station_logs() {

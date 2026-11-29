@@ -1,12 +1,14 @@
 """Tests for the picker. Run with: python -m pytest picker"""
 
+import io
+import json
 import os
 
 os.environ["STATION_WEBHOOK_SECRET"] = "test-secret"
 os.environ["SC_HOST"] = "127.0.0.1"
 os.environ["DEBOUNCE_SECONDS"] = "30"
 os.environ["RESEND_SECONDS"] = "60"
-os.environ["PICKER_BACKGROUND"] = "0"  # the tests call tick() themselves
+os.environ["PICKER_BACKGROUND"] = "0"  # the tests call tick() and pick_random() themselves
 os.environ["PICKER_DATA_DIR"] = "/nonexistent-picker-data"  # each test sets its own file
 
 import pytest
@@ -192,6 +194,93 @@ def test_compound_after_the_window_applies_immediately(client, osc, clock):
     clock[0] += 30
     assert post(client, payload("B")).get_json() == {"status": "ok"}
     assert [m[1][0] for m in osc.sent] == ["A", "B"]
+
+
+# --- random picks -----------------------------------------------------------
+
+
+def converter_answers(monkeypatch, peaks):
+    """Makes /random answer with these (frequency, amplitude) peaks, and
+    returns the list of URLs asked for."""
+    urls = []
+
+    def urlopen(url, timeout):
+        urls.append(url)
+        algorithm = url.split("algorithm=")[1].split("&")[0]
+        body = {
+            "compound": "Caffeine",
+            "accession": "ACC-2",
+            "algorithm": algorithm,
+            "parameters": {"offset": 300.0},
+            "peak_count": 107,
+            "spectrum": [
+                {"mz": 1.0, "frequency": f, "intensity": 1.0, "amplitude_linear": a, "amplitude_db": 0.0}
+                for f, a in peaks
+            ],
+        }
+        return io.BytesIO(json.dumps(body).encode())
+
+    monkeypatch.setattr(picker.urllib.request, "urlopen", urlopen)
+    return urls
+
+
+@pytest.mark.parametrize("algorithm", ["linear", "inverse", "modulo"])
+def test_random_pick_plays_its_audible_peaks(client, osc, clock, monkeypatch, algorithm):
+    monkeypatch.setattr(picker.random, "choice", lambda options: algorithm)
+    urls = converter_answers(monkeypatch, [(19.9, 0.5), (423.0, 1.0), (500.0, 0.25), (50000.0, 0.1)])
+    picker.pick_random()
+    assert urls == [f"{picker.RANDOM_URL}?algorithm={algorithm}&top_peaks=100"]
+    assert osc.sent == [("/compound", ["Caffeine", "ACC-2", algorithm, 2, 423.0, 500.0, 1.0, 0.25])]
+    assert client.get("/current").get_json() == {
+        "name": "Caffeine",
+        "accession": "ACC-2",
+        "algorithm": algorithm,
+        "parameters": {"offset": 300.0},
+        "n_peaks": 2,
+    }
+
+
+def test_random_pick_replaces_a_compound_from_the_webhook(client, osc, clock, monkeypatch):
+    converter_answers(monkeypatch, [(423.0, 1.0)])
+    post(client, payload("A"))
+    clock[0] += 30
+    picker.pick_random()
+    assert [m[1][0] for m in osc.sent] == ["A", "Caffeine"]
+
+
+def test_random_pick_inside_the_window_is_held(client, osc, clock, monkeypatch):
+    converter_answers(monkeypatch, [(423.0, 1.0)])
+    post(client, payload("A"))
+    clock[0] += 10
+    picker.pick_random()
+    assert client.get("/current").get_json()["name"] == "A"
+    clock[0] += 20
+    picker.tick()
+    assert client.get("/current").get_json()["name"] == "Caffeine"
+
+
+def test_random_pick_with_nothing_audible_changes_nothing(client, osc, clock, monkeypatch):
+    post(client, payload("A"))
+    clock[0] += 30
+    converter_answers(monkeypatch, [(50000.0, 1.0)])
+    picker.pick_random()
+    assert [m[1][0] for m in osc.sent] == ["A"]
+    assert client.get("/current").get_json()["name"] == "A"
+
+
+@pytest.mark.parametrize("answer", [OSError("down"), b"not json", b"{}", b"[]"])
+def test_failed_random_pick_changes_nothing(client, osc, clock, monkeypatch, answer):
+    def urlopen(url, timeout):
+        if isinstance(answer, Exception):
+            raise answer
+        return io.BytesIO(answer)
+
+    post(client, payload("A"))
+    clock[0] += 30
+    monkeypatch.setattr(picker.urllib.request, "urlopen", urlopen)
+    picker.pick_random()
+    assert [m[1][0] for m in osc.sent] == ["A"]
+    assert client.get("/current").get_json()["name"] == "A"
 
 
 # --- re-sending the current compound ----------------------------------------

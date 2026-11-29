@@ -3,6 +3,7 @@ import hmac
 import json
 import logging
 import os
+import random
 import time
 import urllib.request
 from datetime import datetime
@@ -21,6 +22,14 @@ DEBOUNCE_SECONDS = float(os.environ.get("DEBOUNCE_SECONDS", "30"))
 # The station forgets the compound when its container restarts. Re-sending
 # the current one keeps the stream and GET /current in agreement.
 RESEND_SECONDS = float(os.environ.get("RESEND_SECONDS", "60"))
+
+# The picker takes a random compound from the converter when it starts, and
+# another after every wait of RANDOM_MIN_SECONDS to RANDOM_MAX_SECONDS.
+# RANDOM_PICKS=0 turns this off.
+RANDOM_PICKS = os.environ.get("RANDOM_PICKS", "1") == "1"
+RANDOM_URL = "https://mass-spectrum-to-audio-converter.onrender.com/random"
+RANDOM_MIN_SECONDS = 180
+RANDOM_MAX_SECONDS = 420
 
 # Listener count and stream start come from Icecast's status page, which is
 # only reachable inside the compose network.
@@ -166,11 +175,6 @@ def _background_loop():
             app.logger.exception("background tick failed")
 
 
-# Tests drive tick() themselves.
-if os.environ.get("PICKER_BACKGROUND", "1") == "1":
-    Thread(target=_background_loop, daemon=True).start()
-
-
 def validate_payload(data):
     if not isinstance(data, dict):
         return "payload must be an object"
@@ -209,25 +213,10 @@ def validate_payload(data):
     return None
 
 
-@app.post("/webhook")
-def webhook():
-    auth = request.headers.get("Authorization", "")
-    token = auth[7:] if auth.startswith("Bearer ") else ""
-    # An unset secret must never authorize anything.
-    if not WEBHOOK_SECRET or not hmac.compare_digest(
-        token.encode(), WEBHOOK_SECRET.encode()
-    ):
-        return jsonify({"error": "unauthorized"}), 401
-
-    data = request.get_json(silent=True)
-    if data is None:
-        return jsonify({"error": "json body required"}), 400
-
-    err = validate_payload(data)
-    if err:
-        app.logger.warning("rejected: %s", err)
-        return jsonify({"error": err}), 400
-
+def take_up(data):
+    """Plays the compound in a valid payload, or holds it if the station
+    changed compound less than DEBOUNCE_SECONDS ago. Returns how many seconds
+    it is held for, 0 if it plays now."""
     global _pending
     now = time.time()
     freqs = data["frequencies"]
@@ -253,13 +242,76 @@ def webhook():
             # Held, not dropped: tick() applies the newest held compound.
             _pending = (compound, osc_args)
             app.logger.info("debounced: %s (applies in %.0f s)", data["compound"], wait)
-            return jsonify({"status": "debounced", "applies_in": round(wait, 1)}), 200
+            return wait
         _pending = None
         _make_current(compound, osc_args, now)
 
     # A failed send is retried by the background loop.
     send_compound(osc_args)
     app.logger.info("accepted: %s (%d peaks)", data["compound"], len(freqs))
+    return 0
+
+
+def fetch_random():
+    """Returns a random compound from the converter as a webhook payload."""
+    algorithm = random.choice(sorted(ALLOWED_ALGORITHMS))
+    url = f"{RANDOM_URL}?algorithm={algorithm}&top_peaks={MAX_PEAKS}"
+    with urllib.request.urlopen(url, timeout=60) as response:
+        data = json.load(response)
+    # One inaudible peak would get the whole payload rejected.
+    peaks = [p for p in data["spectrum"] if MIN_FREQ <= p["frequency"] <= MAX_FREQ]
+    return {
+        "compound": data["compound"],
+        "accession": data["accession"],
+        "algorithm": data["algorithm"],
+        "parameters": data["parameters"],
+        "frequencies": [p["frequency"] for p in peaks],
+        "amplitudes": [p["amplitude_linear"] for p in peaks],
+    }
+
+
+def pick_random():
+    """Takes up a random compound. If that fails, whatever is playing stays
+    until the next pick."""
+    try:
+        data = fetch_random()
+        err = validate_payload(data)
+        if err:
+            app.logger.warning("random pick rejected: %s", err)
+        else:
+            take_up(data)
+    except Exception as exc:  # keep the loop alive whatever happens
+        app.logger.warning("random pick failed: %r", exc)
+
+
+def _random_loop():
+    while True:
+        pick_random()
+        time.sleep(random.uniform(RANDOM_MIN_SECONDS, RANDOM_MAX_SECONDS))
+
+
+@app.post("/webhook")
+def webhook():
+    auth = request.headers.get("Authorization", "")
+    token = auth[7:] if auth.startswith("Bearer ") else ""
+    # An unset secret must never authorize anything.
+    if not WEBHOOK_SECRET or not hmac.compare_digest(
+        token.encode(), WEBHOOK_SECRET.encode()
+    ):
+        return jsonify({"error": "unauthorized"}), 401
+
+    data = request.get_json(silent=True)
+    if data is None:
+        return jsonify({"error": "json body required"}), 400
+
+    err = validate_payload(data)
+    if err:
+        app.logger.warning("rejected: %s", err)
+        return jsonify({"error": err}), 400
+
+    wait = take_up(data)
+    if wait > 0:
+        return jsonify({"status": "debounced", "applies_in": round(wait, 1)}), 200
     return jsonify({"status": "ok"}), 200
 
 
@@ -324,6 +376,14 @@ def visit():
 @app.get("/health")
 def health():
     return jsonify({"status": "ok"}), 200
+
+
+# Started last, once everything the threads call is defined. Tests drive
+# tick() and pick_random() themselves.
+if os.environ.get("PICKER_BACKGROUND", "1") == "1":
+    Thread(target=_background_loop, daemon=True).start()
+    if RANDOM_PICKS:
+        Thread(target=_random_loop, daemon=True).start()
 
 
 if __name__ == "__main__":
