@@ -26,7 +26,7 @@ The kick sidechains the other voices, and everything goes through a master limit
 
 Every 3–7 minutes, a small Flask sidecar (`picker`) gets a random compound from [mass-spectrum-to-audio-converter](https://github.com/NicolasMurphy/mass-spectrum-to-audio-converter)'s `GET /random`, with a randomly chosen mapping (linear, inverse or modulo). If that fails, the current compound keeps playing until the next pick.
 
-When someone generates a compound on the converter, it POSTs the spectrum's frequencies and amplitudes to a webhook here. The picker validates and debounces compounds from either source and forwards them to SuperCollider over OSC. The voices then take their pitches from the compound's spectrum, playing it as chords: up to the 32 strongest peaks, skipping anything more than 40 dB below the strongest.
+When someone generates a compound on the converter, it POSTs the spectrum's frequencies and amplitudes to a webhook here. That compound gets a full turn: the next random pick comes 3–7 minutes after it. The picker validates and debounces compounds from either source and forwards them to SuperCollider over OSC. The voices then take their pitches from the compound's spectrum, playing it as chords: up to the 32 strongest peaks, skipping anything more than 40 dB below the strongest.
 
 Each compound also has a **call**: its five strongest peaks played as single notes, strongest first, octave-shifted above the other voices. It plays shortly after a compound arrives, and again every 8–16 minutes if the compound stays that long.
 

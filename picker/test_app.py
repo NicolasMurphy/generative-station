@@ -8,7 +8,7 @@ os.environ["STATION_WEBHOOK_SECRET"] = "test-secret"
 os.environ["SC_HOST"] = "127.0.0.1"
 os.environ["DEBOUNCE_SECONDS"] = "30"
 os.environ["RESEND_SECONDS"] = "60"
-os.environ["PICKER_BACKGROUND"] = "0"  # the tests call tick() and pick_random() themselves
+os.environ["PICKER_BACKGROUND"] = "0"  # the tests call tick() and random_tick() themselves
 os.environ["PICKER_DATA_DIR"] = "/nonexistent-picker-data"  # each test sets its own file
 
 import pytest
@@ -39,6 +39,7 @@ def osc(monkeypatch):
         ("_current_compound", None),
         ("_current_osc_args", None),
         ("_pending", None),
+        ("_next_random_time", 0.0),
         ("_listeners", None),
         ("_stream_started", None),
         ("_last_icecast_poll", 0.0),
@@ -281,6 +282,65 @@ def test_failed_random_pick_changes_nothing(client, osc, clock, monkeypatch, ans
     picker.pick_random()
     assert [m[1][0] for m in osc.sent] == ["A"]
     assert client.get("/current").get_json()["name"] == "A"
+
+
+def test_random_picks_come_when_due(client, osc, clock, monkeypatch):
+    monkeypatch.setattr(picker.random, "uniform", lambda low, high: 300.0)
+    urls = converter_answers(monkeypatch, [(423.0, 1.0)])
+    picker.random_tick()  # the first, as soon as the picker starts
+    assert len(urls) == 1
+    clock[0] += 299
+    picker.random_tick()
+    assert len(urls) == 1
+    clock[0] += 1
+    picker.random_tick()
+    assert len(urls) == 2
+
+
+def test_failed_random_pick_waits_for_the_next(client, osc, clock, monkeypatch):
+    asked = []
+
+    def urlopen(url, timeout):
+        asked.append(url)
+        raise OSError("down")
+
+    monkeypatch.setattr(picker.random, "uniform", lambda low, high: 300.0)
+    monkeypatch.setattr(picker.urllib.request, "urlopen", urlopen)
+    picker.random_tick()
+    clock[0] += 299
+    picker.random_tick()
+    assert len(asked) == 1
+    clock[0] += 1
+    picker.random_tick()
+    assert len(asked) == 2
+
+
+def test_compound_from_the_webhook_gets_a_full_turn(client, osc, clock, monkeypatch):
+    monkeypatch.setattr(picker.random, "uniform", lambda low, high: 300.0)
+    urls = converter_answers(monkeypatch, [(423.0, 1.0)])
+    picker.random_tick()
+    clock[0] += 290
+    post(client, payload("A"))  # ten seconds before the next random pick
+    clock[0] += 299
+    picker.random_tick()
+    assert len(urls) == 1
+    assert client.get("/current").get_json()["name"] == "A"
+    clock[0] += 1
+    picker.random_tick()
+    assert len(urls) == 2
+    assert client.get("/current").get_json()["name"] == "Caffeine"
+
+
+def test_rejected_webhook_does_not_put_off_the_random_pick(client, osc, clock, monkeypatch):
+    monkeypatch.setattr(picker.random, "uniform", lambda low, high: 300.0)
+    urls = converter_answers(monkeypatch, [(423.0, 1.0)])
+    picker.random_tick()
+    clock[0] += 290
+    assert post(client, payload("A"), headers={}).status_code == 401
+    assert post(client, payload("A", algorithm="nope")).status_code == 400
+    clock[0] += 10
+    picker.random_tick()
+    assert len(urls) == 2
 
 
 # --- re-sending the current compound ----------------------------------------

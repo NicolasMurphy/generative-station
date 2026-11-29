@@ -24,8 +24,9 @@ DEBOUNCE_SECONDS = float(os.environ.get("DEBOUNCE_SECONDS", "30"))
 RESEND_SECONDS = float(os.environ.get("RESEND_SECONDS", "60"))
 
 # The picker takes a random compound from the converter when it starts, and
-# another after every wait of RANDOM_MIN_SECONDS to RANDOM_MAX_SECONDS.
-# RANDOM_PICKS=0 turns this off.
+# another after every wait of RANDOM_MIN_SECONDS to RANDOM_MAX_SECONDS. A
+# compound from the webhook starts that wait again, so that what someone
+# chose is not replaced seconds later. RANDOM_PICKS=0 turns this off.
 RANDOM_PICKS = os.environ.get("RANDOM_PICKS", "1") == "1"
 RANDOM_URL = "https://mass-spectrum-to-audio-converter.onrender.com/random"
 RANDOM_MIN_SECONDS = 180
@@ -57,6 +58,7 @@ _last_send_time = 0.0
 _current_compound = None  # the compound now playing, exposed via GET /current
 _current_osc_args = None  # the same compound as sent to SuperCollider
 _pending = None  # (compound, osc_args) waiting for the debounce window to end
+_next_random_time = 0.0  # when the next random pick is due
 _lock = Lock()
 
 _listeners = None  # listeners on the stream right now; None while unknown
@@ -284,10 +286,29 @@ def pick_random():
         app.logger.warning("random pick failed: %r", exc)
 
 
+def _put_off_random(now):
+    # Caller holds _lock.
+    global _next_random_time
+    _next_random_time = now + random.uniform(RANDOM_MIN_SECONDS, RANDOM_MAX_SECONDS)
+
+
+def random_tick():
+    """Takes a random pick if one is due."""
+    now = time.time()
+    with _lock:
+        if now < _next_random_time:
+            return
+        _put_off_random(now)
+    pick_random()
+
+
 def _random_loop():
     while True:
-        pick_random()
-        time.sleep(random.uniform(RANDOM_MIN_SECONDS, RANDOM_MAX_SECONDS))
+        time.sleep(1)
+        try:
+            random_tick()
+        except Exception:  # keep the loop alive whatever happens
+            app.logger.exception("random tick failed")
 
 
 @app.post("/webhook")
@@ -309,6 +330,9 @@ def webhook():
         app.logger.warning("rejected: %s", err)
         return jsonify({"error": err}), 400
 
+    # What someone chose gets a full turn before the next random pick.
+    with _lock:
+        _put_off_random(time.time())
     wait = take_up(data)
     if wait > 0:
         return jsonify({"status": "debounced", "applies_in": round(wait, 1)}), 200
@@ -379,7 +403,7 @@ def health():
 
 
 # Started last, once everything the threads call is defined. Tests drive
-# tick() and pick_random() themselves.
+# tick() and random_tick() themselves.
 if os.environ.get("PICKER_BACKGROUND", "1") == "1":
     Thread(target=_background_loop, daemon=True).start()
     if RANDOM_PICKS:
