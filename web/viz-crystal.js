@@ -103,7 +103,7 @@ fn sdRoundBox(p: vec3f, b: vec3f, r: f32) -> f32 {
 
 struct MapResult {
   dist: f32,
-  trap: vec4f, // (minPlaneX, minPlaneY, minAxis, minOrigin)
+  trap: vec2f, // (minPlaneX, minPlaneY)
   hue: f32,
 };
 
@@ -131,9 +131,7 @@ fn mapCrystal(pos: vec3f) -> MapResult {
   let off = u.offset.xyz * (1.0 + 0.07 * lowE + 0.06 * kick);
 
   var scaleAcc = 1.0;
-  var trap = vec4f(1e5, 1e5, 1e5, 1e5);
-  var weightedHue = 0.0;
-  var weightSum = 0.0;
+  var trap = vec2f(1e5, 1e5);
 
   const ITERS: i32 = 7;
   for (var i: i32 = 0; i < ITERS; i = i + 1) {
@@ -160,13 +158,8 @@ fn mapCrystal(pos: vec3f) -> MapResult {
     p = p * s - off * (s - 1.0);
     scaleAcc *= s;
 
-    // Track orbit traps for internal veins and spectral colouring.
-    let dOrigin = dot(p, p);
-    trap = min(trap, vec4f(abs(p.x), abs(p.y), length(p.xy), dOrigin));
-
-    let contrib = (0.35 + 1.4 * be) * (0.3 + pw) * exp(-dOrigin * 0.35);
-    weightedHue += fi * contrib;
-    weightSum += contrib;
+    // Track orbit traps for internal veins.
+    trap = min(trap, abs(p.xy));
   }
 
   // Blend octahedral and prismatic base crystal habits per compound.
@@ -179,7 +172,12 @@ fn mapCrystal(pos: vec3f) -> MapResult {
 
   // Lipschitz safety factor keeps thin folded shards artifact-free.
   let dist = (baseD + ripple) / scaleAcc * 0.78;
-  let hue = clamp(select(u.compound.x, weightedHue / max(weightSum, 0.0001), weightSum > 0.001), 0.0, 1.0);
+
+  // Warm in the recesses, through green, to blue at the tips. The size of
+  // the crystal follows the fold offset, so the radius is measured against
+  // that. A low compound is a little warmer all over, a high one bluer.
+  let reach = length(pos) / length(off);
+  let hue = clamp((reach - 0.72) / 0.21 + 0.3 * (u.compound.x - 0.45), 0.0, 1.0);
 
   return MapResult(dist, trap, hue);
 }
@@ -215,7 +213,9 @@ fn calcAO(p: vec3f, n: vec3f) -> f32 {
 fn fsMain(in: VertexOut) -> @location(0) vec4f {
   let res = u.resTime.xy;
   let aspect = res.x / max(res.y, 1.0);
-  let p = vec2f(in.uv.x * aspect, in.uv.y);
+  // The field of view is top to bottom in a wide window and side to side in
+  // one held upright, so the whole crystal fits a phone's width.
+  let p = vec2f(in.uv.x * aspect, in.uv.y) / min(aspect, 1.0);
 
   // Camera basis looking at the origin.
   let ro = u.camPos.xyz;
@@ -240,7 +240,7 @@ fn fsMain(in: VertexOut) -> @location(0) vec4f {
   let tMax = min(8.5, -bDot + sqrtDisc);
 
   var hit = false;
-  var resMap = MapResult(1e5, vec4f(1.0), 0.5);
+  var resMap = MapResult(1e5, vec2f(1.0), 0.5);
   var glow = vec3f(0.0);
   let kick = u.audio.y;
   let level = u.audio.x;
@@ -284,17 +284,16 @@ fn fsMain(in: VertexOut) -> @location(0) vec4f {
     let spec = pow(max(dot(n, hKey), 0.0), 42.0);
     let fres = pow(1.0 - max(dot(n, v), 0.0), 3.2);
 
-    // Spectral colouring from orbit trap + viewing angle iridescence.
-    let trapHue = clamp(
-      resMap.hue * 0.65 +
-      0.25 * (1.0 - exp(-resMap.trap.w * 0.55)) +
+    // Spectral colouring from the radius + viewing angle iridescence.
+    let surfHue = clamp(
+      resMap.hue +
       0.15 * sin(dot(n, v) * 4.5 + u.resTime.z * 0.25),
       0.0,
       1.0
     );
-    let specCol = palette(trapHue);
+    let specCol = palette(surfHue);
     let vein = exp(-min(resMap.trap.x, resMap.trap.y) * 9.0);
-    let bandE = bandEnergy(trapHue);
+    let bandE = bandEnergy(surfHue);
 
     // Dark obsidian crystal core with luminous veins, sharp speculars, and
     // iridescent Fresnel rim.
@@ -305,7 +304,7 @@ fn fsMain(in: VertexOut) -> @location(0) vec4f {
     surf += mix(specCol, vec3f(0.95, 0.97, 1.0), 0.55) * spec * (0.65 + 0.5 * level);
     surf += specCol * fres * (0.55 + 0.85 * level + 0.6 * kick);
     // Subtle backlit transmission on thin crystal tips (low AO).
-    surf += palette(fract(trapHue + 0.18)) * backDiff * (1.0 - ao) * (0.35 + 0.5 * level);
+    surf += palette(surfHue + 0.18) * backDiff * (1.0 - ao) * (0.35 + 0.5 * level);
 
     // Distance fog blends cleanly into the page's #111.
     let fog = smoothstep(3.4, 7.6, t);
@@ -436,6 +435,15 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
     }
   });
 
+  // Anything the GPU will not do is asked about once everything is set up,
+  // so that the page can turn to another visual instead of an empty one.
+  const giveUp = (why) => {
+    running = false;
+    device.destroy();
+    throw new Error(why);
+  };
+  device.pushErrorScope('validation');
+
   const uniformData = new Float32Array(40); // 10 * vec4f
   const uniformBuffer = device.createBuffer({
     size: uniformData.byteLength,
@@ -446,7 +454,7 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
   const info = await module.getCompilationInfo();
   const errors = info.messages.filter((m) => m.type === 'error');
   if (errors.length) {
-    throw new Error('shader: ' + errors.map((m) => `${m.lineNum}:${m.linePos} ${m.message}`).join('; '));
+    giveUp('shader: ' + errors.map((m) => `${m.lineNum}:${m.linePos} ${m.message}`).join('; '));
   }
 
   const layout = device.createBindGroupLayout({
@@ -454,7 +462,9 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
       { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
     ],
   });
-  const pipeline = device.createRenderPipeline({
+  // Made asynchronously: that also fails when the driver cannot build the
+  // shader, which the error scope does not hear about.
+  const pipeline = await device.createRenderPipelineAsync({
     layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
     vertex: { module, entryPoint: 'vsMain' },
     fragment: {
@@ -463,11 +473,15 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
       targets: [{ format }],
     },
     primitive: { topology: 'triangle-list' },
-  });
+  }).catch((e) => giveUp('the GPU refused: ' + e.message));
   const bindGroup = device.createBindGroup({
     layout,
     entries: [{ binding: 0, resource: { buffer: uniformBuffer } }],
   });
+  const refused = await device.popErrorScope();
+  if (refused) giveUp('the GPU refused: ' + refused.message);
+  // Lost while setting up: the page ignores onLost until start() is done.
+  if (!running) giveUp('the GPU device was lost');
 
   // ---- smooth morphing between compounds ----
 
