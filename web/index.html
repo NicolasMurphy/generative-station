@@ -43,6 +43,9 @@
     position: relative;
     z-index: 1;
   }
+  /* A name can be one long unbroken word. Left to run off the side, on a
+     phone it widens the page and the words at the bottom drop out of view. */
+  #compound { overflow-wrap: anywhere; }
   #status {
     position: fixed;
     left: 1.5rem;
