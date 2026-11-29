@@ -126,12 +126,22 @@ export async function start(canvas, analyser) {
   fadeScene.add(fadeQuad);
   renderer.autoClear = false;
 
+  // The bars fall and the rings pass their shape back by the clock, not by
+  // the frame. Counted in frames, a 120 Hz screen ran both twice as fast and
+  // a phone drawing 30 frames a second ran them at half speed. Time is in
+  // sixtieths of a second, so a 60 Hz screen draws what it always did.
   let shiftAccum = 0;
+  let lastNow = performance.now();
 
   function animate() {
     if (!running) return;
     requestAnimationFrame(animate);
     analyser.getByteFrequencyData(freqData);
+
+    const tNow = performance.now();
+    // No more than a tenth of a second at once, as after a hidden tab.
+    const sixtieths = Math.min(6, Math.max(0, (tNow - lastNow) * 0.06));
+    lastNow = tNow;
 
     for (let i = 0; i < barsPerRing; i++) {
       const b0 = barBinStart[i];
@@ -143,22 +153,23 @@ export async function start(canvas, analyser) {
     }
 
     const ring0 = ringValues[0];
+    const fall = 1 - Math.pow(0.9, sixtieths);
     for (let i = 0; i < barsPerRing; i++) {
       if (targetValues[i] > ring0[i]) ring0[i] = targetValues[i];
-      else ring0[i] += (targetValues[i] - ring0[i]) * 0.1;
+      else ring0[i] += (targetValues[i] - ring0[i]) * fall;
     }
 
-    shiftAccum++;
-    if (shiftAccum >= 5) {
-      shiftAccum = 0;
+    // Every twelfth of a second. The half a sixtieth of slack is for frames
+    // that come a little early; what is left over counts towards the next.
+    shiftAccum += sixtieths;
+    if (shiftAccum >= 4.5) {
+      shiftAccum = Math.min(shiftAccum - 5, 4);
       for (let r = ringCount - 1; r > 0; r--) {
         const dst = ringValues[r];
         const src = ringValues[r - 1];
         for (let i = 0; i < barsPerRing; i++) dst[i] = src[i];
       }
     }
-
-    const tNow = performance.now();
 
     for (let r = 0; r < ringCount; r++) {
       const vals = ringValues[r];
