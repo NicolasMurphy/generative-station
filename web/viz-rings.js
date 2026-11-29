@@ -7,13 +7,19 @@ export async function start(canvas, analyser) {
   let running = true;
 
   const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(
-    50,
-    window.innerWidth / window.innerHeight,
-    0.1,
-    100,
-  );
+  const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 100);
   camera.position.z = 4;
+  // The camera's 50 degrees are top to bottom. In a window held upright that
+  // leaves half as much side to side, and the rings ran off both edges. So
+  // there the 50 degrees are side to side instead.
+  function frameWindow() {
+    const aspect = window.innerWidth / window.innerHeight;
+    const half = Math.tan((25 * Math.PI) / 180);
+    camera.aspect = aspect;
+    camera.fov = aspect < 1 ? (2 * Math.atan(half / aspect) * 180) / Math.PI : 50;
+    camera.updateProjectionMatrix();
+  }
+  frameWindow();
 
   const renderer = new THREE.WebGLRenderer({
     canvas,
@@ -195,8 +201,7 @@ export async function start(canvas, analyser) {
   animate();
 
   function onResize() {
-    camera.aspect = window.innerWidth / window.innerHeight;
-    camera.updateProjectionMatrix();
+    frameWindow();
     renderer.setSize(window.innerWidth, window.innerHeight, false);
   }
   window.addEventListener('resize', onResize);
