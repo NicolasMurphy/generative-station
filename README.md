@@ -60,6 +60,7 @@ The WebGPU visuals draw from the compound's peaks before anything plays, and rea
 - **reaction**: Gray-Scott reaction-diffusion with parameters set by the spectrum.
 - **pool**: caustics from one ripple per peak.
 - **magnet**: a magnetic-sector mass spectrometer, one ion beam per peak.
+- **crystal**: raymarched procedural crystal (kaleidoscopic IFS) shaped by the spectrum.
 - **rings** (WebGL, three.js): spectrum bars from the audio. The fallback for browsers without WebGPU.
 
 ---

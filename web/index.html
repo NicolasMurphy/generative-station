@@ -212,6 +212,7 @@
 <canvas id="viz-reaction" class="viz"></canvas>
 <canvas id="viz-pool" class="viz"></canvas>
 <canvas id="viz-magnet" class="viz"></canvas>
+<canvas id="viz-crystal" class="viz"></canvas>
 <audio controls preload="none" src="/stream"></audio>
 <p id="compound">awaiting compound</p>
 <div id="status">
@@ -765,9 +766,10 @@
     reaction: { canvas: document.getElementById('viz-reaction'), module: '/viz-reaction.js' },
     pool: { canvas: document.getElementById('viz-pool'), module: '/viz-pool.js' },
     magnet: { canvas: document.getElementById('viz-magnet'), module: '/viz-magnet.js' },
+    crystal: { canvas: document.getElementById('viz-crystal'), module: '/viz-crystal.js' },
     rings: { canvas: document.getElementById('viz'), module: '/viz-rings.js' },
   };
-  const order = (navigator.gpu ? ['bloom', 'sand', 'reaction', 'pool', 'magnet'] : []).concat(['rings']);
+  const order = (navigator.gpu ? ['bloom', 'sand', 'reaction', 'pool', 'magnet', 'crystal'] : []).concat(['rings']);
   let started = false; // audio graph created (needs a user gesture)
   let analyser = null;
   let current = null;
