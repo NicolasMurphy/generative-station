@@ -420,10 +420,21 @@
   });
   player.addEventListener('pause', () => {
     // Ending or erroring also fires pause; only count a real user pause.
-    if (!player.ended && !player.error && player.readyState > 2) {
+    if (player.ended || player.error) return;
+    if (player.readyState > 2) {
       listening = false;
       pausedAt = Date.now();
+      return;
     }
+    // While the player waits for the stream, a pause may be the browser's
+    // own. It is the listener's if they have just pressed something. Taken
+    // for the browser's, a stream that then failed was tried again until it
+    // played, with the player paused. The next play joins afresh, however
+    // soon it comes: what was being waited for may never arrive.
+    const pressed = navigator.userActivation && navigator.userActivation.isActive;
+    if (!pressed || !player.paused) return;
+    listening = false;
+    pausedAt = joinedAt = 0;
   });
   function reconnect() {
     if (!listening || retryTimer) return;
