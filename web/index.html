@@ -521,6 +521,35 @@
     });
   }, 1000);
 
+  // The keys. While one of the player's own buttons has focus, Chrome keeps
+  // every key press to the player, and a click on play leaves the focus on
+  // that button: from then on none of the page's keys did anything until a
+  // click somewhere else. So when the sound starts or stops, the focus is
+  // taken off the player. Not when Tab took it there: someone working the
+  // player from the keyboard would lose their place.
+  let tabbedAt = -Infinity;
+  let playerByKeys = false;
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Tab') tabbedAt = performance.now();
+  }, true);
+  player.addEventListener('focus', () => {
+    playerByKeys = performance.now() - tabbedAt < 100;
+  });
+  function freeKeys() {
+    if (document.activeElement === player && !playerByKeys) player.blur();
+  }
+  player.addEventListener('play', freeKeys);
+  player.addEventListener('pause', freeKeys);
+  // Space on that button paused and played. It still does, with the focus
+  // on nothing. With it on a button, space is still that button's.
+  window.addEventListener('keydown', (e) => {
+    if (e.key !== ' ' || e.target !== document.body) return;
+    if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+    e.preventDefault(); // no scrolling
+    if (player.paused) player.play().catch(() => {});
+    else player.pause();
+  });
+
   // Sleep timer. Each press cycles 15 → 30 → 60 → 90 → off. Fades out over
   // the last 20s (iOS ignores volume, so it just stops), then pauses.
   const SLEEP_MINUTES = [15, 30, 60, 90];
