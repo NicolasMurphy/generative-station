@@ -513,12 +513,18 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
       Math.sin(orbit) * 5.2 * Math.cos(lift), Math.sin(lift) * 5.2, Math.cos(orbit) * 5.2 * Math.cos(lift),
     ];
     const aspect = width / height;
-    uniformData.set(multiply(perspective((50 * Math.PI) / 180, aspect, 0.1, 100), lookAt(eye, [0, 0, 0])), 0);
+    // The camera's 50 degrees are top to bottom. In a window held upright
+    // that leaves half as much side to side, and the outer rings ran off both
+    // edges. So there the 50 degrees are side to side instead, and the
+    // particles are drawn smaller so the smaller cloud is not a smear.
+    const upright = Math.min(1, aspect);
+    const fovy = 2 * Math.atan(Math.tan((25 * Math.PI) / 180) / upright);
+    uniformData.set(multiply(perspective(fovy, aspect, 0.1, 100), lookAt(eye, [0, 0, 0])), 0);
     uniformData[16] = time;
     uniformData[17] = dt;
     uniformData[18] = ringCount;
     uniformData[19] = aspect;
-    uniformData[20] = 0.022; // sprite size
+    uniformData[20] = 0.022 * Math.sqrt(upright); // sprite size
     uniformData[21] = level;
     uniformData[22] = kick;
     uniformData[23] = 0.4 * Math.sqrt(60000 / active); // per-particle glow: fewer particles, each brighter
