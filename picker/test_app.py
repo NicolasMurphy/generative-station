@@ -40,6 +40,7 @@ def osc(monkeypatch):
         ("_current_osc_args", None),
         ("_pending", None),
         ("_next_random_time", 0.0),
+        ("_chosen", 0),
         ("_listeners", None),
         ("_stream_started", None),
         ("_last_icecast_poll", 0.0),
@@ -325,6 +326,33 @@ def test_compound_from_the_webhook_gets_a_full_turn(client, osc, clock, monkeypa
     picker.random_tick()
     assert len(urls) == 1
     assert client.get("/current").get_json()["name"] == "A"
+    clock[0] += 1
+    picker.random_tick()
+    assert len(urls) == 2
+    assert client.get("/current").get_json()["name"] == "Caffeine"
+
+
+def test_compound_chosen_while_a_random_pick_is_fetched_keeps_its_turn(client, osc, clock, monkeypatch):
+    monkeypatch.setattr(picker.random, "uniform", lambda low, high: 300.0)
+    urls = converter_answers(monkeypatch, [(423.0, 1.0)])
+    answer = picker.urllib.request.urlopen
+
+    def slow(url, timeout):
+        monkeypatch.setattr(picker.urllib.request, "urlopen", answer)  # only this once
+        clock[0] += 1
+        post(client, payload("A"))  # while the converter is still answering
+        clock[0] += 1
+        return answer(url, timeout)
+
+    monkeypatch.setattr(picker.urllib.request, "urlopen", slow)
+    picker.random_tick()
+    assert client.get("/current").get_json()["name"] == "A"
+    clock[0] += 30  # the debounce window ends
+    picker.tick()
+    assert client.get("/current").get_json()["name"] == "A"
+    clock[0] += 268  # 299 seconds after A
+    picker.random_tick()
+    assert len(urls) == 1
     clock[0] += 1
     picker.random_tick()
     assert len(urls) == 2

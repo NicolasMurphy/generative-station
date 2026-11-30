@@ -59,6 +59,7 @@ _current_compound = None  # the compound now playing, exposed via GET /current
 _current_osc_args = None  # the same compound as sent to SuperCollider
 _pending = None  # (compound, osc_args) waiting for the debounce window to end
 _next_random_time = 0.0  # when the next random pick is due
+_chosen = 0  # how many compounds have come in through the webhook
 _lock = Lock()
 
 _listeners = None  # listeners on the stream right now; None while unknown
@@ -276,10 +277,19 @@ def pick_random():
     """Takes up a random compound. If that fails, whatever is playing stays
     until the next pick."""
     try:
+        with _lock:
+            chosen = _chosen
         data = fetch_random()
         err = validate_payload(data)
+        # The converter can take a while to answer. A compound that someone
+        # chose meanwhile has only just started its turn, and this one would
+        # have taken its place when the debounce window ended.
+        with _lock:
+            overtaken = _chosen != chosen
         if err:
             app.logger.warning("random pick rejected: %s", err)
+        elif overtaken:
+            app.logger.info("random pick dropped, a compound was chosen meanwhile: %s", data["compound"])
         else:
             take_up(data)
     except Exception as exc:  # keep the loop alive whatever happens
@@ -313,6 +323,7 @@ def _random_loop():
 
 @app.post("/webhook")
 def webhook():
+    global _chosen
     auth = request.headers.get("Authorization", "")
     token = auth[7:] if auth.startswith("Bearer ") else ""
     # An unset secret must never authorize anything.
@@ -332,6 +343,7 @@ def webhook():
 
     # What someone chose gets a full turn before the next random pick.
     with _lock:
+        _chosen += 1
         _put_off_random(time.time())
     wait = take_up(data)
     if wait > 0:
