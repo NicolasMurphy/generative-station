@@ -776,6 +776,7 @@
   let handle = null;
   let switching = false;
   let heading = null; // the visual currently loading, if any
+  const LOST_SOON = 60000; // a GPU device lost this soon after starting is not asked for again
   // CSS uses html[data-visual] to know something is drawing.
   function nowShowing(name) {
     current = name;
@@ -826,14 +827,31 @@
       }
       const visual = visuals[name];
       const { start } = await import(visual.module);
+      const began = performance.now();
       handle = await start(visual.canvas, ears, {
         getCompound: () => (window.stationStats && window.stationStats.compound) || null,
         onLost: (info) => {
           console.warn('the "' + name + '" visual lost its GPU device:', info && info.message);
+          if (handle) handle.stop();
           handle = null;
           nowShowing(null);
           visual.canvas.style.opacity = '0';
-          show('rings');
+          // Lost straight after starting, it would only be lost again.
+          if (performance.now() - began < LOST_SOON) {
+            show('rings');
+            return;
+          }
+          // Otherwise the GPU is most likely fine and the browser took the
+          // device back: its GPU process restarted, or a phone wanted the
+          // memory while the page was in the background. Start the same
+          // visual again, once there is someone looking.
+          const again = () => {
+            if (document.hidden) return;
+            document.removeEventListener('visibilitychange', again);
+            if (!current && !switching) show(name);
+          };
+          document.addEventListener('visibilitychange', again);
+          again();
         },
       });
       nowShowing(name);
