@@ -892,32 +892,51 @@
       const visual = visuals[name];
       const { start } = await import(visual.module);
       const began = performance.now();
+      // A device can go while the visual is still starting: the browser hands
+      // over one that is already lost, or a driver falls over on the shaders.
+      // That loss was acted on at once, when nothing could be done about it,
+      // and the visual was then shown all the same: an empty screen that the
+      // page took for the visual, with no "rings" in its place. It is kept
+      // until the visual has started, and is then a device lost straight
+      // after starting.
+      let ready = false;
+      let lostEarly = null;
+      const lost = (info) => {
+        console.warn('the "' + name + '" visual lost its GPU device:', info && info.message);
+        if (handle) handle.stop();
+        handle = null;
+        nowShowing(null);
+        visual.canvas.style.opacity = '0';
+        // Lost straight after starting, it would only be lost again.
+        if (performance.now() - began < LOST_SOON) {
+          show('rings');
+          return;
+        }
+        // Otherwise the GPU is most likely fine and the browser took the
+        // device back: its GPU process restarted, or a phone wanted the
+        // memory while the page was in the background. Start the same
+        // visual again, once there is someone looking.
+        const again = () => {
+          if (document.hidden) return;
+          document.removeEventListener('visibilitychange', again);
+          if (!current && !switching) show(name);
+        };
+        document.addEventListener('visibilitychange', again);
+        again();
+      };
       handle = await start(visual.canvas, ears, {
         getCompound: () => (window.stationStats && window.stationStats.compound) || null,
         onLost: (info) => {
-          console.warn('the "' + name + '" visual lost its GPU device:', info && info.message);
-          if (handle) handle.stop();
-          handle = null;
-          nowShowing(null);
-          visual.canvas.style.opacity = '0';
-          // Lost straight after starting, it would only be lost again.
-          if (performance.now() - began < LOST_SOON) {
-            show('rings');
-            return;
-          }
-          // Otherwise the GPU is most likely fine and the browser took the
-          // device back: its GPU process restarted, or a phone wanted the
-          // memory while the page was in the background. Start the same
-          // visual again, once there is someone looking.
-          const again = () => {
-            if (document.hidden) return;
-            document.removeEventListener('visibilitychange', again);
-            if (!current && !switching) show(name);
-          };
-          document.addEventListener('visibilitychange', again);
-          again();
+          if (ready) lost(info);
+          else lostEarly = info || {};
         },
       });
+      ready = true;
+      if (lostEarly) {
+        // Once this function is done, so that "rings" can be started.
+        queueMicrotask(() => lost(lostEarly));
+        return;
+      }
       nowShowing(name);
       // Skip if another visual was picked in the meantime.
       requestAnimationFrame(() => {
