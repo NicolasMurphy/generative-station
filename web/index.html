@@ -560,8 +560,19 @@
   // space then did nothing or muted. Pulling the volume goes on after the
   // focus is gone.
   player.addEventListener('volumechange', freeKeys);
-  // Space on that button paused and played. It still does, with the focus
-  // on nothing. With it on a button, space is still that button's.
+  // The page's own buttons and links kept the focus after a click as well,
+  // and space was then theirs: with the about box closed again, space opened
+  // it again, and after a click on "sleep timer" it moved the timer on. So a
+  // click with a mouse leaves the focus on nothing. A click made from the
+  // keyboard (its detail is 0) leaves it where it is: someone tabbing through
+  // the buttons keeps their place. Before the button's own listener, so that
+  // the about box does not hand the focus back to its button when it closes.
+  document.addEventListener('click', (e) => {
+    const clicked = e.detail > 0 && e.target instanceof Element && e.target.closest('button, a');
+    if (clicked) clicked.blur();
+  }, true);
+  // Space on the player's button paused and played. It still does, with the
+  // focus on nothing. With it on a button, space is still that button's.
   window.addEventListener('keydown', (e) => {
     if (e.key !== ' ' || e.target !== document.body) return;
     if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
