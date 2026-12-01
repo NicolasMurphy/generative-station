@@ -556,6 +556,10 @@
   }
   player.addEventListener('play', freeKeys);
   player.addEventListener('pause', freeKeys);
+  // A click on mute or a pull on the volume left the focus there too, and
+  // space then did nothing or muted. Pulling the volume goes on after the
+  // focus is gone.
+  player.addEventListener('volumechange', freeKeys);
   // Space on that button paused and played. It still does, with the focus
   // on nothing. With it on a button, space is still that button's.
   window.addEventListener('keydown', (e) => {
