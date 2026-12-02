@@ -46,6 +46,10 @@
   /* A name can be one long unbroken word. Left to run off the side, on a
      phone it widens the page and the words at the bottom drop out of view. */
   #compound { overflow-wrap: anywhere; }
+  /* The words lie over the visual, and where it is bright behind them the
+     grey ones could hardly be read. A soft edge in the page's own colour
+     sets them apart from it. Over the dark page it shows nothing. */
+  #compound, #status, #credit { text-shadow: 0 0 2px #111, 0 0 5px #111, 0 0 5px #111; }
   #status {
     position: fixed;
     left: 1.5rem;
@@ -94,6 +98,8 @@
     padding: 0;
     cursor: pointer;
     text-decoration: underline dotted;
+    /* a button does not take this from the words around it by itself */
+    text-shadow: inherit;
   }
   /* The visual picker. Opens above its button; buttons are tall enough for a thumb. */
   #visual-list {
