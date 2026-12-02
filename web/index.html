@@ -948,7 +948,11 @@
       // Drop it from the rotation.
       if (name !== 'rings' && order.includes(name)) order.splice(order.indexOf(name), 1);
       switching = false;
-      if (name !== 'rings') return show('rings');
+      // Awaited, so that the "finally" below runs once "rings" has started
+      // and not while it is still loading. It said nothing was loading, and
+      // play pressed in that moment started "rings" a second time on the same
+      // canvas: the two drew over each other, and one was never stopped.
+      if (name !== 'rings') return await show('rings');
     } finally {
       switching = false;
     }
