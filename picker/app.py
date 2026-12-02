@@ -49,6 +49,10 @@ ALLOWED_ALGORITHMS = {"linear", "inverse", "modulo"}
 MAX_PEAKS = 100
 MIN_FREQ = 20.0
 MAX_FREQ = 20000.0
+# The strongest peak must be at least this strong (-120 dB, far below
+# anything that is heard). Not just above zero: the station gets amplitudes
+# as 32-bit floats, and a small enough number arrives there as zero.
+MIN_TOP_AMPLITUDE = 1e-6
 
 app = Flask(__name__)
 osc_client = SimpleUDPClient(SC_HOST, SC_PORT)
@@ -212,6 +216,14 @@ def validate_payload(data):
     for a in amps:
         if not _is_number(a) or not 0.0 <= a <= 1.0:
             return f"amplitude {a} out of range [0, 1]"
+    # Peaks that are all zero were let through, as when a random pick's only
+    # strong peak is left out as inaudible. There is nothing in them to play,
+    # and the station's call (call.scd) divides every peak by the strongest.
+    # Zero by zero is not a number, and neither is anything that a note of
+    # that loudness is mixed into: the reverb and the limiter after it do
+    # not get over it, and the stream is theirs.
+    if max(amps) < MIN_TOP_AMPLITUDE:
+        return f"no amplitude is as much as {MIN_TOP_AMPLITUDE}"
 
     return None
 

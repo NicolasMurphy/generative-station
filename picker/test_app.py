@@ -119,11 +119,19 @@ def test_empty_secret_authorizes_nothing(client, osc, monkeypatch):
         payload(freqs=(440,), amps=(-0.1,)),
         payload(freqs=(True,), amps=(1,)),
         payload(freqs=(440, 880), amps=(True, 0.5)),
+        payload(freqs=(440, 880), amps=(0, 0.0)),
+        payload(freqs=(440,), amps=(1e-50,)),  # zero as the 32-bit float the station gets
     ],
 )
 def test_rejects_invalid_payload(client, osc, body):
     assert post(client, body).status_code == 400
     assert osc.sent == []
+
+
+def test_accepts_silent_peaks_beside_one_that_sounds(client, osc, clock):
+    # a peak of no strength is no reason to turn the whole compound away
+    assert post(client, payload(freqs=(356.2, 404.1, 405.2), amps=(0, 1, 0.0))).get_json() == {"status": "ok"}
+    assert osc.sent == [("/compound", ["Choline", "ACC-1", "linear", 3, 356.2, 404.1, 405.2, 0, 1, 0.0])]
 
 
 def test_rejects_non_json(client, osc):
@@ -265,6 +273,16 @@ def test_random_pick_with_nothing_audible_changes_nothing(client, osc, clock, mo
     post(client, payload("A"))
     clock[0] += 30
     converter_answers(monkeypatch, [(50000.0, 1.0)])
+    picker.pick_random()
+    assert [m[1][0] for m in osc.sent] == ["A"]
+    assert client.get("/current").get_json()["name"] == "A"
+
+
+def test_random_pick_with_only_silent_peaks_audible_changes_nothing(client, osc, clock, monkeypatch):
+    post(client, payload("A"))
+    clock[0] += 30
+    # the one strong peak is too high to hear, and the rest have no strength
+    converter_answers(monkeypatch, [(50000.0, 1.0), (423.0, 0.0), (500.0, 0.0)])
     picker.pick_random()
     assert [m[1][0] for m in osc.sent] == ["A"]
     assert client.get("/current").get_json()["name"] == "A"
