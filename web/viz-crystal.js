@@ -586,6 +586,7 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
   let height = 0;
   let busy = false;
   let slowness = 0;
+  let waited = 0; // seconds between the two frames before this one
 
   function fit() {
     const ratio = Math.min(window.devicePixelRatio || 1, 1.5) * resScale;
@@ -606,8 +607,15 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
     const real = time - (last || time);
     const dt = Math.min(0.05, Math.max(0.001, real));
     last = time;
-    if (!fixedScale && real > 0) {
-      slowness += (Math.min(real, 0.5) - slowness) * 0.1;
+    if (!fixedScale && real > 0 && !document.hidden) {
+      // A slow GPU is slow frame after frame. One long wait between two
+      // ordinary frames is something else: the tab was in the background, or
+      // the page was busy for a moment. It was counted as a slow frame all
+      // the same: the crystal went soft and then sharpened again. So a wait
+      // counts for no more than the one before it, and the frames a browser
+      // still asks for now and then from a hidden tab are not counted.
+      slowness += (Math.min(real, waited, 0.5) - slowness) * 0.1;
+      waited = real;
       if (slowness > 0.045 && resScale > minScale) {
         resScale = Math.max(minScale, resScale * 0.88);
         slowness = 0.03;

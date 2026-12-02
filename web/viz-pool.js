@@ -400,6 +400,7 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
   let busy = false;
   let sharp = 1.5; // canvas pixels to a CSS pixel, at most
   let slowness = 0; // smoothed seconds per frame
+  let waited = 0; // seconds between the two frames before this one
   let run = Math.random() * 1000; // how long the water has been moving, in its own time
   let glow = 0;
 
@@ -472,8 +473,17 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
     const real = time - (last || time);
     const dt = Math.min(0.05, Math.max(0.001, real));
     last = time;
-    if (real > 0) {
-      slowness += (Math.min(real, 0.5) - slowness) * 0.1;
+    if (real > 0 && !document.hidden) {
+      // A slow GPU is slow frame after frame. One long wait between two
+      // ordinary frames is something else: the tab was in the background, or
+      // the page was busy for a moment. It was counted as a slow frame all
+      // the same, and one was enough for a coarser picture, which is never
+      // undone: twice away and back, and the net was at its coarsest on any
+      // GPU. So a wait counts for no more than the one before it, and the
+      // frames a browser still asks for now and then from a hidden tab are
+      // not counted.
+      slowness += (Math.min(real, waited, 0.5) - slowness) * 0.1;
+      waited = real;
       if (slowness > 0.045 && sharp > 0.75) {
         sharp = sharp > 1 ? 1 : 0.75;
         slowness = 0.03;
