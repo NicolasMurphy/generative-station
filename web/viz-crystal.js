@@ -182,9 +182,8 @@ fn mapCrystal(pos: vec3f) -> MapResult {
   return MapResult(dist, trap, hue);
 }
 
-fn calcNormal(p: vec3f) -> vec3f {
-  // Tetrahedral 4-tap finite difference normal.
-  let e = 0.0014;
+fn calcNormal(p: vec3f, e: f32) -> vec3f {
+  // Tetrahedral 4-tap finite difference normal, taken over a distance of e.
   let k0 = vec3f(1.0, -1.0, -1.0);
   let k1 = vec3f(-1.0, -1.0, 1.0);
   let k2 = vec3f(-1.0, 1.0, -1.0);
@@ -235,6 +234,15 @@ fn fsMain(in: VertexOut) -> @location(0) vec4f {
     return vec4f(bg, 1.0);
   }
 
+  // How wide a pixel is, one unit of distance away. The folds go on down
+  // to facets smaller than a pixel on all but the largest screens. The
+  // surface was found, and its slope measured, far more finely than that,
+  // so every pixel landed on a facet of its own, facing its own way: the
+  // crystal was a ball of static that boiled as it turned. A ray now stops
+  // within a pixel of the surface and the slope is taken across three, so
+  // what is too fine to draw is shaded as the face it is a part of.
+  let pixel = 2.0 / (u.camPos.w * min(res.x, res.y));
+
   let sqrtDisc = sqrt(disc);
   var t = max(0.05, -bDot - sqrtDisc);
   let tMax = min(8.5, -bDot + sqrtDisc);
@@ -257,7 +265,7 @@ fn fsMain(in: VertexOut) -> @location(0) vec4f {
     let glowCol = palette(resMap.hue);
     glow += glowCol * crevice * (0.011 + 0.026 * bandE + 0.022 * kick);
 
-    if (d < 0.0012 * (1.0 + t * 0.25)) {
+    if (d < max(0.0012 * (1.0 + t * 0.25), pixel * t)) {
       hit = true;
       break;
     }
@@ -271,7 +279,7 @@ fn fsMain(in: VertexOut) -> @location(0) vec4f {
 
   if (hit) {
     let pos = ro + rd * t;
-    let n = calcNormal(pos);
+    let n = calcNormal(pos, max(0.0014, 3.0 * pixel * t));
     let v = -rd;
     let ao = calcAO(pos, n);
 
