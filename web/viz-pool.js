@@ -46,6 +46,7 @@ struct Uniforms {
   cells: vec2f,    // the pieces it is followed in, across and down
   count: f32,      // ripples, counting each side a peak's ripple comes from
   glow: f32,
+  still: vec3f,    // the colour of light that no ripple has gathered
   waves: array<Wave, ${MAX_WAVES}>,
 };
 
@@ -91,17 +92,19 @@ fn drawVertex(@builtin(vertex_index) vi: u32) -> Piece {
     yy += along * way.y * way.y + beside * way.x * way.x;
     // Light is gathered under a crest.
     let crest = wave.bend * max(sin(at), 0.0);
-    let weight = crest * crest * crest * crest * 40.0 + 0.0005;
+    let weight = crest * crest * crest * crest * 40.0;
     tint += weight * wave.colour;
     share += weight;
   }
+  // Light that no ripple gathers has the colour of them all together.
+  let even = 0.0005 * u.count;
   let lands = p + lean;
 
   // The window shows the floor: two units along its shorter side.
   let least = min(u.view.x, u.view.y);
   var out: Piece;
   out.pos = vec4f(lands * least / u.view, 0.0, 1.0);
-  out.colour = tint / share;
+  out.colour = (tint + even * u.still) / (share + even);
   out.spread = (1.0 + xx) * (1.0 + yy) - xy * xy;
   return out;
 }
@@ -231,7 +234,9 @@ function describeWaves(compound) {
       });
     }
   });
-  return { idle: !!peaks[0].idle, waves };
+  // The colour of the water while it is still: all its ripples' colours, evenly.
+  const still = [0, 1, 2].map((i) => waves.reduce((sum, wave) => sum + wave.colour[i], 0) / waves.length);
+  return { idle: !!peaks[0].idle, waves, still };
 }
 
 function fraction(x) {
@@ -259,7 +264,7 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
     }
   });
 
-  const uniformData = new Float32Array(8 + 8 * MAX_WAVES);
+  const uniformData = new Float32Array(12 + 8 * MAX_WAVES);
   const uniformBuffer = device.createBuffer({
     size: uniformData.byteLength,
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
@@ -320,6 +325,12 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
   let next = null; // the ripples of a compound that has come, while the old ones die down
   let shownKey = null;
   let rise = 0; // how far the ripples have risen from still water
+  // Still water is lit evenly, in the colour of all its ripples together.
+  // The new compound's ripples take the old one's place while the water is
+  // still, and that colour was changed with them: the whole floor went from
+  // one colour to another between two frames. It now goes over gradually,
+  // from when the compound comes.
+  let still = null;
 
   function followCompound() {
     const compound = getCompound();
@@ -505,6 +516,8 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
       rise = Math.min(1, rise + passed / 3);
     }
     const risen = rise * rise * (3 - 2 * rise);
+    const towards = (next || water).still;
+    still = still ? still.map((v, i) => v + (towards[i] - v) * Math.min(1, passed * 1.2)) : towards.slice();
     run += dt * (0.4 + 1.1 * level);
     glow += ((water.idle ? 0.5 : 1) - glow) * Math.min(1, dt * 0.8);
 
@@ -513,8 +526,9 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
     const corner = Math.hypot(width, height) / Math.min(width, height);
 
     uniformData.set([width, height, reachX, reachY, cols, rows, water.waves.length, glow], 0);
+    uniformData.set(still, 8);
     water.waves.forEach((wave, k) => {
-      const at = 8 + 8 * k;
+      const at = 12 + 8 * k;
       const far = wave.distance * corner;
       uniformData[at] = Math.cos(wave.angle) * far;
       uniformData[at + 1] = Math.sin(wave.angle) * far;
