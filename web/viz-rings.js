@@ -111,21 +111,6 @@ export async function start(canvas, analyser) {
 
   const targetValues = new Float32Array(barsPerRing);
 
-  const fadeScene = new THREE.Scene();
-  const fadeCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-  const fadeQuad = new THREE.Mesh(
-    new THREE.PlaneGeometry(2, 2),
-    new THREE.MeshBasicMaterial({
-      color: 0x000000,
-      transparent: true,
-      opacity: 0.07,
-      depthWrite: false,
-      depthTest: false,
-    }),
-  );
-  fadeScene.add(fadeQuad);
-  renderer.autoClear = false;
-
   // The bars fall and the rings pass their shape back by the clock, not by
   // the frame. Counted in frames, a 120 Hz screen ran both twice as fast and
   // a phone drawing 30 frames a second ran them at half speed. Time is in
@@ -205,8 +190,6 @@ export async function start(canvas, analyser) {
     camera.position.y = Math.sin(elevation) * orbitRadius;
     camera.lookAt(0, 0, tunnelCenterZ);
 
-    renderer.clearDepth();
-    renderer.render(fadeScene, fadeCamera);
     renderer.render(scene, camera);
   }
   animate();
