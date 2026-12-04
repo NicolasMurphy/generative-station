@@ -1128,6 +1128,22 @@
     source.connect(analyser);
     analyser.connect(audioCtx.destination);
 
+    // From here on the sound reaches the speakers through the audio context,
+    // and a context can be stopped from outside: Safari on an iPhone leaves
+    // it "interrupted" after a call or a spell in the background. Nothing
+    // ever started it again. With the context stopped the player says it is
+    // playing and nothing is heard, and neither pause and play nor waiting
+    // brings the sound back, only loading the page again. So it is started
+    // again when play is pressed, and when the page is come back to with the
+    // player playing.
+    const wake = () => {
+      if (audioCtx.state !== 'running' && audioCtx.state !== 'closed') audioCtx.resume().catch(() => {});
+    };
+    audio.addEventListener('play', wake);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && !audio.paused) wake();
+    });
+
     if (!current) await show(order.includes(first) ? first : 'rings');
     tellList(); // "rings" is now available
   });
