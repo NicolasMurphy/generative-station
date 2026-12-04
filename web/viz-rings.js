@@ -2,6 +2,8 @@
 // station's first visual, and the fallback where WebGPU is not available.
 //
 // start(canvas, analyser) draws until the returned stop() is called.
+import { createPointer } from '/viz-common.js';
+
 export async function start(canvas, analyser) {
   const THREE = await import('three');
   let running = true;
@@ -26,7 +28,7 @@ export async function start(canvas, analyser) {
     antialias: true,
     alpha: true,
   });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.setSize(window.innerWidth, window.innerHeight, false);
 
   const ringCount = 8;
@@ -52,6 +54,7 @@ export async function start(canvas, analyser) {
   const rings = [];
   const ringGroups = [];
   const ringValues = [];
+  const materials = [];
 
   const upY = new THREE.Vector3(0, 1, 0);
   const outward = new THREE.Vector3();
@@ -75,14 +78,13 @@ export async function start(canvas, analyser) {
       const color = new THREE.Color();
       if (t < 0.5) color.setRGB(1 - t * 2, t * 2, 0);
       else color.setRGB(0, 1 - (t - 0.5) * 2, (t - 0.5) * 2);
-      const bar = new THREE.Mesh(
-        barGeometry,
-        new THREE.MeshBasicMaterial({
-          color,
-          transparent: true,
-          opacity: 0.5 * fade,
-        }),
-      );
+      const mat = new THREE.MeshBasicMaterial({
+        color,
+        transparent: true,
+        opacity: 0.5 * fade,
+      });
+      materials.push(mat);
+      const bar = new THREE.Mesh(barGeometry, mat);
 
       bar.scale.y = 0.001;
       ringGroup.add(bar);
@@ -117,6 +119,7 @@ export async function start(canvas, analyser) {
   // sixtieths of a second, so a 60 Hz screen draws what it always did.
   let shiftAccum = 0;
   let lastNow = performance.now();
+  const pointer = createPointer(canvas);
 
   function animate() {
     if (!running) return;
@@ -127,6 +130,7 @@ export async function start(canvas, analyser) {
     // No more than a tenth of a second at once, as after a hidden tab.
     const sixtieths = Math.min(6, Math.max(0, (tNow - lastNow) * 0.06));
     lastNow = tNow;
+    const ptr = pointer.step(Math.min(0.05, Math.max(0.001, sixtieths / 60)));
 
     for (let i = 0; i < barsPerRing; i++) {
       const b0 = barBinStart[i];
@@ -180,8 +184,8 @@ export async function start(canvas, analyser) {
       ringGroups[r].rotation.z = tNow * (0.00006 + r * 0.000045) * dirSign;
     }
 
-    const orbitAngle = tNow * 0.00009;
-    const elevation = Math.sin(tNow * 0.000055) * 0.65;
+    const orbitAngle = tNow * 0.00009 + ptr.orbitYaw;
+    const elevation = Math.max(-1.15, Math.min(1.15, Math.sin(tNow * 0.000055) * 0.65 + ptr.orbitPitch));
     const orbitRadius = 5;
     const tunnelCenterZ = -((ringCount - 1) * ringDepth) / 2;
     const cosEl = Math.cos(elevation);
@@ -196,6 +200,7 @@ export async function start(canvas, analyser) {
 
   function onResize() {
     frameWindow();
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(window.innerWidth, window.innerHeight, false);
   }
   window.addEventListener('resize', onResize);
@@ -203,7 +208,10 @@ export async function start(canvas, analyser) {
   return {
     stop() {
       running = false;
+      pointer.destroy();
       window.removeEventListener('resize', onResize);
+      barGeometry.dispose();
+      materials.forEach((m) => m.dispose());
       renderer.dispose();
     },
   };

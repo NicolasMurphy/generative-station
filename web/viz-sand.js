@@ -5,20 +5,17 @@
 // peak = more drive). Each mode slowly rotates between its two degenerate
 // shapes, so the figure keeps changing. Grains are coloured by the low, mid
 // or high group of peaks they belong to and respond most to that group's
-// modes. A new compound jolts the plate.
-//
-// Audio: energy near a peak drives its mode harder, loudness shakes the
-// sand, kicks thump the plate. Without audio (e.g. iOS) a slow internal
-// swell stands in.
+// modes. A new compound jolts the plate. Dragging locally scatters sand
+// grains, which then settle back onto the nodal lines.
 //
 // start(canvas, analyser, { getCompound, onLost }) draws until the returned
 // stop() is called. Throws if WebGPU is unavailable.
 
-const BANDS = 8; // log-spaced analyser bands, LOW_HZ .. LOW_HZ * SPAN
-const LOW_HZ = 40;
-const SPAN = 400;
-const MAX_PEAKS = 32; // the station voices at most this many peaks too
-const PEAK_FLOOR = 0.01;
+import {
+  PAGE_BG, PALETTE_WGSL,
+  assignByShare, bandOf, createListener, createPointer,
+  initWebGPU, voicedPeaks, watchCompound,
+} from '/viz-common.js';
 
 // The plate's modes, coarsest first. Mode (n, m) has n still lines one way
 // and m the other across half the plate, and a real plate's pitch rises
@@ -39,6 +36,7 @@ struct Uniforms {
   glow: f32,
   lean: f32,      // how much more a grain feels the modes of its own part
   sprinkle: f32,  // how fast grains are picked up and dropped again
+  touch: vec4f,   // xy: pointer in plate coords, z: stir strength, w: tap impulse
 };
 
 struct Grain {
@@ -125,11 +123,26 @@ fn simulate(@builtin(global_invocation_id) id: vec3u) {
   let turn = r * 6.2831853;
   walk += vec2f(cos(turn), sin(turn)) * hop * (0.3 + r2);
 
+  // Subtle touch/drag disturbance on the plate: scatter nearby grains loose.
+  var stirred = 0.0;
+  if (u.touch.z > 0.01) {
+    let diff = g.pos - u.touch.xy;
+    let dist2 = dot(diff, diff);
+    let near = exp(-dist2 * 16.0) * u.touch.z;
+    if (near > 0.002) {
+      let away = diff / max(sqrt(dist2), 0.025);
+      let stepScale = sqrt(u.dt * 60.0);
+      walk += away * near * (0.042 + 0.055 * u.touch.w) * stepScale;
+      walk += vec2f(cos(turn), sin(turn)) * (0.026 * near) * stepScale;
+      stirred = near;
+    }
+  }
+
   // The plate moves the same way on both sides of its edge, so a grain
   // that would leave is turned back as far as it went over.
   let to = g.pos + walk;
   g.pos = clamp(sign(to) * (1.0 - abs(1.0 - abs(to))), vec2f(-1.0), vec2f(1.0));
-  g.vel = mix(g.vel, toLine * 3.0, 0.15);
+  g.vel = mix(g.vel, toLine * 3.0 + vec2f(stirred * 0.8), 0.15);
   grains[i] = g;
 }
 
@@ -143,15 +156,7 @@ struct Sprite {
   @location(1) color: vec3f,
 };
 
-// Warm for the lowest peaks, through green, to blue for the highest: the
-// same order as the other visuals.
-fn palette(h: f32) -> vec3f {
-  let t = clamp(h, 0.0, 1.0);
-  let low = vec3f(1.0, 0.28, 0.12);
-  let mid = vec3f(0.22, 1.0, 0.4);
-  let high = vec3f(0.18, 0.4, 1.0);
-  return select(mix(mid, high, (t - 0.5) * 2.0), mix(low, mid, t * 2.0), t < 0.5);
-}
+${PALETTE_WGSL}
 
 @vertex
 fn drawVertex(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> Sprite {
@@ -182,39 +187,11 @@ fn drawFragment(sprite: Sprite) -> @location(0) vec4f {
 }
 `;
 
-// ---- modes from a compound -----------------------------------------------------
-
-// Position of a frequency on the analyser's band axis, 0..1.
-function bandOf(hz) {
-  return Math.min(1, Math.max(0, Math.log(hz / LOW_HZ) / Math.log(SPAN)));
-}
-
-// The peaks the station voices: at most MAX_PEAKS, strongest first, none
-// more than 40 dB below the strongest. Same rule as piece.scd.
-function voicedPeaks(compound) {
-  const freqs = (compound && compound.frequencies) || [];
-  const amps = (compound && compound.amplitudes) || [];
-  let peaks = freqs.map((f, i) => ({ f, a: amps[i] })).filter((p) => p.f > 0 && p.a >= 0);
-  const top = Math.max(0, ...peaks.map((p) => p.a));
-  if (!peaks.length || top <= 0) return null;
-  peaks = peaks.filter((p) => p.a >= top * PEAK_FLOOR);
-  if (peaks.length > MAX_PEAKS) {
-    peaks = peaks.sort((p, q) => q.a - p.a).slice(0, MAX_PEAKS);
-  }
-  return peaks.sort((p, q) => p.f - q.f).map((p) => ({ f: p.f, a: p.a / top }));
-}
-
 // With no compound: three plain modes, dimly.
 function idlePeaks() {
   return [{ f: 160, a: 1, idle: true }, { f: 320, a: 0.7, idle: true }, { f: 640, a: 0.5, idle: true }];
 }
 
-// Which mode each peak drives. Where the compound sits between 80 Hz and
-// 4 kHz sets how fine its figure is as a whole, and its peaks are spread
-// over the modes around that in the order of their frequencies: three modes
-// to the octave, but over at least six modes (or one a peak, for fewer
-// peaks) however close together the peaks lie, so that every compound
-// draws a figure of its own.
 function describeModes(compound) {
   const peaks = voicedPeaks(compound) || idlePeaks();
   const logs = peaks.map((p) => Math.log(p.f));
@@ -239,8 +216,6 @@ function describeModes(compound) {
     mode.share += strength + 0.08;
     byMode.set(index, mode);
   });
-  // The modes fall into at most three parts, low, middle and high, of about
-  // the same number of grains each; up to three modes are a part each.
   const found = [...byMode.values()].sort((a, b) => a.index - b.index);
   const grains = found.reduce((sum, mode) => sum + mode.share, 0);
   let before = 0;
@@ -256,43 +231,22 @@ function describeModes(compound) {
     band: mode.band / mode.weight,
     gain: mode.idle ? 0.5 : 1,
     part: mode.part,
-    share: mode.share, // of the grains
-    // Where the mode starts among its mixes, and how fast and which way it
-    // turns through them: different for every mode, the same for a compound
-    // every time it is shown.
+    share: mode.share,
     turn: mode.index * 2.399963 + 0.6,
     rate: (k % 2 ? -1 : 1) * (0.03 + 0.025 * ((mode.index * 0.6180339887) % 1)),
   }));
 }
 
-// ---- the visual ----------------------------------------------------------------
-
 export async function start(canvas, analyser, { getCompound = () => null, onLost = () => {} } = {}) {
-  if (!navigator.gpu) throw new Error('WebGPU is not available in this browser');
-  const adapter = await navigator.gpu.requestAdapter();
-  if (!adapter) throw new Error('no WebGPU adapter');
-  const device = await adapter.requestDevice();
-  const context = canvas.getContext('webgpu');
-  if (!context) throw new Error('no WebGPU canvas context');
-  const format = navigator.gpu.getPreferredCanvasFormat();
-  context.configure({ device, format, alphaMode: 'opaque' });
-
-  let running = true;
-  device.lost.then((info) => {
-    if (running) {
-      running = false;
-      onLost(info);
-    }
-  });
+  const gpu = await initWebGPU(canvas, { onLost });
+  const { device, context, format } = gpu;
 
   // Fewer grains on small or low-powered devices; ?particles=N overrides.
-  const asked = Number(new URLSearchParams(location.search).get('particles'));
+  const asked = Math.floor(Number(new URLSearchParams(location.search).get('particles')));
   const modest = Math.min(window.innerWidth, window.innerHeight) < 700
     || (navigator.hardwareConcurrency || 4) <= 4;
-  const count = asked > 0 ? Math.min(Math.floor(asked), 400000) : (modest ? 60000 : 140000);
+  const count = asked >= 1 ? Math.min(asked, 400000) : (modest ? 60000 : 140000);
 
-  // Grains start scattered all over the plate, at every age, so they are
-  // not all picked up at once later.
   const grainData = new Float32Array(count * 8);
   for (let i = 0; i < count; i++) {
     const life = 8 + 22 * Math.random();
@@ -316,18 +270,13 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
     size: modeData.byteLength,
     usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
   });
-  const uniformData = new Float32Array(12);
+  const uniformData = new Float32Array(16);
   const uniformBuffer = device.createBuffer({
     size: uniformData.byteLength,
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
   });
 
-  const module = device.createShaderModule({ code: SHADER });
-  const info = await module.getCompilationInfo();
-  const errors = info.messages.filter((m) => m.type === 'error');
-  if (errors.length) {
-    throw new Error('shader: ' + errors.map((m) => `${m.lineNum}:${m.linePos} ${m.message}`).join('; '));
-  }
+  const module = await gpu.compileShader(SHADER);
 
   const sharedLayout = device.createBindGroupLayout({
     entries: [
@@ -343,21 +292,23 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
     entries: [{ binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } }],
   });
 
-  const simulatePipeline = device.createComputePipeline({
-    layout: device.createPipelineLayout({ bindGroupLayouts: [sharedLayout, simulateLayout] }),
-    compute: { module, entryPoint: 'simulate' },
-  });
   const additive = { srcFactor: 'one', dstFactor: 'one', operation: 'add' };
-  const drawPipeline = device.createRenderPipeline({
-    layout: device.createPipelineLayout({ bindGroupLayouts: [sharedLayout, drawLayout] }),
-    vertex: { module, entryPoint: 'drawVertex' },
-    fragment: {
-      module,
-      entryPoint: 'drawFragment',
-      targets: [{ format, blend: { color: additive, alpha: additive } }],
-    },
-    primitive: { topology: 'triangle-list' },
-  });
+  const [simulatePipeline, drawPipeline] = await Promise.all([
+    device.createComputePipelineAsync({
+      layout: device.createPipelineLayout({ bindGroupLayouts: [sharedLayout, simulateLayout] }),
+      compute: { module, entryPoint: 'simulate' },
+    }),
+    device.createRenderPipelineAsync({
+      layout: device.createPipelineLayout({ bindGroupLayouts: [sharedLayout, drawLayout] }),
+      vertex: { module, entryPoint: 'drawVertex' },
+      fragment: {
+        module,
+        entryPoint: 'drawFragment',
+        targets: [{ format, blend: { color: additive, alpha: additive } }],
+      },
+      primitive: { topology: 'triangle-list' },
+    }),
+  ]).catch((e) => gpu.giveUp('the GPU refused: ' + e.message));
 
   const sharedGroup = device.createBindGroup({
     layout: sharedLayout,
@@ -376,106 +327,29 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
     entries: [{ binding: 1, resource: { buffer: grainBuffer } }],
   });
 
-  // ---- the figure follows the compound ----
+  await gpu.finishSetup();
 
   let modes = [];
-  let shownKey = null;
-  let changed = 0; // a new compound jolts the plate
+  let changed = 0;
 
   function applyCompound(compound) {
     modes = describeModes(compound);
-
-    // Hand out grains in proportion to each mode's share. Walking the
-    // shares with the golden ratio spreads every mode evenly along the
-    // buffer, so drawing only the first part of it (see "active" below)
-    // thins every colour instead of dropping some.
-    const total = modes.reduce((sum, m) => sum + m.share, 0);
-    const upTo = [];
-    modes.reduce((sum, m) => {
-      upTo.push((sum + m.share) / total);
-      return sum + m.share;
-    }, 0);
-    const assignData = new Uint32Array(count);
-    for (let i = 0; i < count; i++) {
-      const at = ((i + 0.5) * 0.6180339887498949) % 1;
-      let mode = 0;
-      while (mode < upTo.length - 1 && at > upTo[mode]) mode++;
-      assignData[i] = mode;
-    }
-    device.queue.writeBuffer(assignBuffer, 0, assignData);
+    device.queue.writeBuffer(assignBuffer, 0, assignByShare(modes.map((m) => m.share), count));
   }
+  const stopWatching = watchCompound(getCompound, (compound, initial) => {
+    if (!initial) changed = 1;
+    applyCompound(compound);
+  });
+  gpu.onCleanup(stopWatching);
 
-  function followCompound() {
-    const compound = getCompound();
-    const key = compound
-      ? [compound.name, compound.accession, compound.n_peaks, compound.frequencies && compound.frequencies[0]].join('|')
-      : '';
-    if (key !== shownKey) {
-      if (shownKey !== null) changed = 1;
-      shownKey = key;
-      applyCompound(compound);
-    }
-  }
-  followCompound();
-  const followTimer = setInterval(followCompound, 1000);
+  const listener = createListener(analyser);
+  const pointer = createPointer(canvas);
+  gpu.onCleanup(() => pointer.destroy());
 
-  // ---- what the stream is doing ----
-
-  const spectrum = analyser ? new Uint8Array(analyser.frequencyBinCount) : null;
-  const nyquist = analyser ? analyser.context.sampleRate / 2 : 24000;
-  const bands = new Float32Array(BANDS);
-  let level = 0;
-  let kick = 0;
-  let slowBass = 0;
-  let silentFor = 0;
-
-  function listen(time, dt) {
-    let heard = false;
-    const fresh = new Float32Array(BANDS);
-    if (spectrum) {
-      analyser.getByteFrequencyData(spectrum);
-      for (let b = 0; b < BANDS; b++) {
-        const from = Math.max(1, Math.floor((LOW_HZ * Math.pow(SPAN, b / BANDS)) / nyquist * spectrum.length));
-        const to = Math.min(spectrum.length, Math.max(from + 1, Math.floor((LOW_HZ * Math.pow(SPAN, (b + 1) / BANDS)) / nyquist * spectrum.length)));
-        let sum = 0;
-        for (let i = from; i < to; i++) sum += spectrum[i];
-        fresh[b] = sum / (to - from) / 255;
-        if (sum > 0) heard = true;
-      }
-    }
-    silentFor = heard ? 0 : silentFor + dt;
-    if (silentFor > 2) {
-      // No analyser data (iOS gives none for a live stream, and a paused
-      // player gives silence): the plate is driven by a slow swell instead.
-      for (let b = 0; b < BANDS; b++) {
-        fresh[b] = 0.22 + 0.16 * Math.sin(time * (0.17 + 0.05 * b) + b * 1.9);
-      }
-    }
-    let sum = 0;
-    for (let b = 0; b < BANDS; b++) {
-      const rate = fresh[b] > bands[b] ? 18 : 3; // quick to rise, slow to fall
-      bands[b] += (fresh[b] - bands[b]) * Math.min(1, dt * rate);
-      sum += bands[b];
-    }
-    level = sum / BANDS;
-    const bass = (bands[0] + bands[1]) / 2;
-    slowBass += (bass - slowBass) * Math.min(1, dt * 2);
-    kick = Math.max(kick * Math.exp(-dt * 7), Math.min(1, Math.max(0, bass - slowBass) * 5));
-  }
-
-  // Energy of the stream around a mode's pitch: 0 is the lowest band, 1 the highest.
-  function bandEnergy(b) {
-    const x = Math.min(1, Math.max(0, b)) * (BANDS - 1);
-    const i = Math.floor(x);
-    const j = Math.min(i + 1, BANDS - 1);
-    return bands[i] + (bands[j] - bands[i]) * (x - i);
-  }
-
-  // How much of each mode is in the figure now.
   function driveModes(dt) {
     let total = 0;
     const driven = modes.map((mode) => {
-      const e = bandEnergy(mode.band);
+      const e = listener.bandEnergy(mode.band);
       mode.turn += mode.rate * (0.5 + 2.5 * e) * dt;
       const d = mode.drive * (0.25 + e);
       total += d;
@@ -483,33 +357,24 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
     });
     modes.forEach((mode, k) => {
       const d = driven[k] / (total || 1);
-      // Either shape alone is a plain grid of straight lines; the even
-      // mixes are the figures. The mode lingers at those and hurries past
-      // the grids.
       const mix = mode.turn + 0.2 * Math.sin(4 * mode.turn);
       modeData.set([mode.n, mode.m, d * Math.cos(mix), d * Math.sin(mix), mode.hue, mode.gain, mode.part, 0], k * 8);
     });
     device.queue.writeBuffer(modeBuffer, 0, modeData);
   }
 
-  // ---- frame loop ----
-
   let last = 0;
   let width = 0;
   let height = 0;
-  // A frame is only started once the GPU has finished the previous one, and
-  // if frames stay slow the number of grains simulated and drawn comes down
-  // until they are not. A slow GPU gets less sand, not a backlog.
   let busy = false;
   let active = count;
-  let slowness = 0; // smoothed seconds per frame
-  let waited = 0; // seconds between the two frames before this one
+  let slowness = 0;
+  let waited = 0;
   const fewest = Math.min(count, 4000);
 
   function fit() {
     const ratio = Math.min(window.devicePixelRatio || 1, 1.5);
-    const w = Math.max(1, Math.floor(canvas.clientWidth * ratio));
-    const h = Math.max(1, Math.floor(canvas.clientHeight * ratio));
+    const [w, h] = gpu.canvasSize(ratio);
     if (w !== width || h !== height) {
       width = canvas.width = w;
       height = canvas.height = h;
@@ -517,85 +382,85 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
   }
 
   function frame(ms) {
-    if (!running) return;
+    if (!gpu.isRunning()) return;
     requestAnimationFrame(frame);
     if (busy) return;
     busy = true;
-    const time = ms / 1000;
-    const real = time - (last || time);
-    const dt = Math.min(0.05, Math.max(0.001, real));
-    last = time;
-    if (real > 0 && !document.hidden) {
-      // A slow GPU is slow frame after frame. One long wait between two
-      // ordinary frames is something else: the tab was in the background, or
-      // the page was busy for a moment. It was counted as a slow frame all
-      // the same: the sand thinned and then filled again. So a wait counts
-      // for no more than the one before it, and the frames a browser still
-      // asks for now and then from a hidden tab are not counted.
-      slowness += (Math.min(real, waited, 0.5) - slowness) * 0.1;
-      waited = real;
-      if (slowness > 0.045 && active > fewest) {
-        active = Math.max(fewest, Math.floor(active * 0.8));
-        slowness = 0.03;
-      } else if (slowness < 0.02 && active < count) {
-        active = Math.min(count, Math.ceil(active * 1.05));
+    try {
+      const time = ms / 1000;
+      const real = time - (last || time);
+      const dt = Math.min(0.05, Math.max(0.001, real));
+      last = time;
+      if (real > 0 && !document.hidden) {
+        slowness += (Math.min(real, waited, 0.5) - slowness) * 0.1;
+        waited = real;
+        if (slowness > 0.045 && active > fewest) {
+          active = Math.max(fewest, Math.floor(active * 0.8));
+          slowness = 0.03;
+        } else if (slowness < 0.02 && active < count) {
+          active = Math.min(count, Math.ceil(active * 1.05));
+        }
       }
+      fit();
+      const { level, kick } = listener.listen(time, dt);
+      const ptr = pointer.step(dt);
+      driveModes(dt);
+      changed *= Math.exp(-dt * 3);
+
+      const side = 0.94 * Math.min(width, height);
+      const scaleX = side / width;
+      const scaleY = side / height;
+      uniformData[0] = scaleX;
+      uniformData[1] = scaleY;
+      uniformData[2] = Math.random();
+      uniformData[3] = Math.random();
+      uniformData[4] = dt;
+      uniformData[5] = modes.length;
+      uniformData[6] = 0.011;
+      uniformData[7] = Math.min(1, 0.25 + 1.6 * level);
+      uniformData[8] = Math.max(kick, 2 * changed);
+      uniformData[9] = 0.2 * Math.sqrt(60000 / active);
+      uniformData[10] = 2.0;
+      uniformData[11] = 0.6 + 1.6 * level;
+      uniformData[12] = ptr.clipX / scaleX;
+      uniformData[13] = ptr.clipY / scaleY;
+      uniformData[14] = ptr.strength;
+      uniformData[15] = ptr.tap;
+      device.queue.writeBuffer(uniformBuffer, 0, uniformData);
+
+      const encoder = device.createCommandEncoder();
+      const compute = encoder.beginComputePass();
+      compute.setPipeline(simulatePipeline);
+      compute.setBindGroup(0, sharedGroup);
+      compute.setBindGroup(1, simulateGroup);
+      compute.dispatchWorkgroups(Math.ceil(active / 64));
+      compute.end();
+
+      const pass = encoder.beginRenderPass({
+        colorAttachments: [{
+          view: context.getCurrentTexture().createView(),
+          clearValue: PAGE_BG,
+          loadOp: 'clear',
+          storeOp: 'store',
+        }],
+      });
+      pass.setPipeline(drawPipeline);
+      pass.setBindGroup(0, sharedGroup);
+      pass.setBindGroup(1, drawGroup);
+      pass.draw(6, active);
+      pass.end();
+      device.queue.submit([encoder.finish()]);
+      const done = () => { busy = false; };
+      device.queue.onSubmittedWorkDone().then(done, done);
+    } catch (e) {
+      busy = false;
     }
-    fit();
-    listen(time, dt);
-    driveModes(dt);
-    changed *= Math.exp(-dt * 3);
-
-    // The plate is a square in the middle, as wide as the shorter side of
-    // the window allows, which leaves the page's words clear of it on a
-    // phone held upright.
-    const side = 0.94 * Math.min(width, height);
-    uniformData[0] = side / width;
-    uniformData[1] = side / height;
-    uniformData[2] = Math.random();
-    uniformData[3] = Math.random();
-    uniformData[4] = dt;
-    uniformData[5] = modes.length;
-    uniformData[6] = 0.011; // grain size
-    uniformData[7] = Math.min(1, 0.25 + 1.6 * level);
-    uniformData[8] = Math.max(kick, 2 * changed);
-    uniformData[9] = 0.2 * Math.sqrt(60000 / active); // per-grain glow: fewer grains, each brighter
-    uniformData[10] = 2.0;
-    uniformData[11] = 0.6 + 1.6 * level;
-    device.queue.writeBuffer(uniformBuffer, 0, uniformData);
-
-    const encoder = device.createCommandEncoder();
-    const compute = encoder.beginComputePass();
-    compute.setPipeline(simulatePipeline);
-    compute.setBindGroup(0, sharedGroup);
-    compute.setBindGroup(1, simulateGroup);
-    compute.dispatchWorkgroups(Math.ceil(active / 64));
-    compute.end();
-
-    const pass = encoder.beginRenderPass({
-      colorAttachments: [{
-        view: context.getCurrentTexture().createView(),
-        clearValue: { r: 0.0667, g: 0.0667, b: 0.0667, a: 1 }, // the page's #111
-        loadOp: 'clear',
-        storeOp: 'store',
-      }],
-    });
-    pass.setPipeline(drawPipeline);
-    pass.setBindGroup(0, sharedGroup);
-    pass.setBindGroup(1, drawGroup);
-    pass.draw(6, active);
-    pass.end();
-    device.queue.submit([encoder.finish()]);
-    const done = () => { busy = false; };
-    device.queue.onSubmittedWorkDone().then(done, done);
   }
   requestAnimationFrame(frame);
 
   return {
     stop() {
-      running = false;
-      clearInterval(followTimer);
-      device.destroy();
+      gpu.stop();
     },
   };
 }

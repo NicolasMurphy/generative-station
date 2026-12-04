@@ -2,17 +2,20 @@
 //
 // Each voiced peak is a ring: frequency sets radius and colour, strength
 // sets particle count, and audio energy near the peak makes it swell. With
-// no compound the particles spread out evenly.
+// no compound the particles spread out evenly. Dragging nudges the camera
+// orbit and lets it drift back; tapping pulses the cloud.
 //
 // start(canvas, analyser, { getCompound, onLost }) draws until the returned
 // stop() is called. Throws if WebGPU is unavailable; the page then falls
 // back to "rings".
 
-const BANDS = 8; // log-spaced analyser bands, LOW_HZ .. LOW_HZ * SPAN
-const LOW_HZ = 40;
-const SPAN = 400;
-const MAX_RINGS = 32; // the station voices at most this many peaks too
-const PEAK_FLOOR = 0.01;
+import {
+  MAX_PEAKS, PAGE_BG, PALETTE_WGSL,
+  assignByShare, bandOf, createListener, createPointer,
+  initWebGPU, lookAt, multiply, perspective, voicedPeaks, watchCompound,
+} from '/viz-common.js';
+
+const MAX_RINGS = MAX_PEAKS;
 
 const SHADER = /* wgsl */ `
 struct Uniforms {
@@ -126,15 +129,7 @@ struct Sprite {
   @location(1) color: vec3f,
 };
 
-// Warm for the lowest peaks, through green, to blue for the highest: the
-// same order as the bars of the rings visual.
-fn palette(h: f32) -> vec3f {
-  let t = clamp(h, 0.0, 1.0);
-  let low = vec3f(1.0, 0.28, 0.12);
-  let mid = vec3f(0.22, 1.0, 0.4);
-  let high = vec3f(0.18, 0.4, 1.0);
-  return select(mix(mid, high, (t - 0.5) * 2.0), mix(low, mid, t * 2.0), t < 0.5);
-}
+${PALETTE_WGSL}
 
 @vertex
 fn drawVertex(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> Sprite {
@@ -164,72 +159,6 @@ fn drawFragment(sprite: Sprite) -> @location(0) vec4f {
   return vec4f(sprite.color * a, a);
 }
 `;
-
-// ---- small matrix helpers (column-major, WebGPU clip space) -------------------
-
-function perspective(fovy, aspect, near, far) {
-  const f = 1 / Math.tan(fovy / 2);
-  return [
-    f / aspect, 0, 0, 0,
-    0, f, 0, 0,
-    0, 0, far / (near - far), -1,
-    0, 0, (near * far) / (near - far), 0,
-  ];
-}
-
-function lookAt(eye, center) {
-  const norm = (v) => {
-    const l = Math.hypot(v[0], v[1], v[2]) || 1;
-    return [v[0] / l, v[1] / l, v[2] / l];
-  };
-  const cross = (a, b) => [
-    a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0],
-  ];
-  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-  const z = norm([eye[0] - center[0], eye[1] - center[1], eye[2] - center[2]]);
-  const x = norm(cross([0, 1, 0], z));
-  const y = cross(z, x);
-  return [
-    x[0], y[0], z[0], 0,
-    x[1], y[1], z[1], 0,
-    x[2], y[2], z[2], 0,
-    -dot(x, eye), -dot(y, eye), -dot(z, eye), 1,
-  ];
-}
-
-function multiply(a, b) {
-  const out = new Array(16);
-  for (let c = 0; c < 4; c++) {
-    for (let r = 0; r < 4; r++) {
-      let sum = 0;
-      for (let k = 0; k < 4; k++) sum += a[k * 4 + r] * b[c * 4 + k];
-      out[c * 4 + r] = sum;
-    }
-  }
-  return out;
-}
-
-// ---- rings from a compound ---------------------------------------------------
-
-// Position of a frequency on the analyser's band axis, 0..1.
-function bandOf(hz) {
-  return Math.min(1, Math.max(0, Math.log(hz / LOW_HZ) / Math.log(SPAN)));
-}
-
-// The peaks the station voices: at most MAX_RINGS, strongest first, none
-// more than 40 dB below the strongest. Same rule as piece.scd.
-function voicedPeaks(compound) {
-  const freqs = (compound && compound.frequencies) || [];
-  const amps = (compound && compound.amplitudes) || [];
-  let peaks = freqs.map((f, i) => ({ f, a: amps[i] })).filter((p) => p.f > 0 && p.a >= 0);
-  const top = Math.max(0, ...peaks.map((p) => p.a));
-  if (!peaks.length || top <= 0) return null;
-  peaks = peaks.filter((p) => p.a >= top * PEAK_FLOOR);
-  if (peaks.length > MAX_RINGS) {
-    peaks = peaks.sort((p, q) => q.a - p.a).slice(0, MAX_RINGS);
-  }
-  return peaks.sort((p, q) => p.f - q.f).map((p) => ({ f: p.f, a: p.a / top }));
-}
 
 // With no compound: twelve loose rings spread evenly over the audible range.
 function idlePeaks() {
@@ -262,31 +191,15 @@ function describeRings(compound) {
   });
 }
 
-// ---- the visual ----------------------------------------------------------------
-
 export async function start(canvas, analyser, { getCompound = () => null, onLost = () => {} } = {}) {
-  if (!navigator.gpu) throw new Error('WebGPU is not available in this browser');
-  const adapter = await navigator.gpu.requestAdapter();
-  if (!adapter) throw new Error('no WebGPU adapter');
-  const device = await adapter.requestDevice();
-  const context = canvas.getContext('webgpu');
-  if (!context) throw new Error('no WebGPU canvas context');
-  const format = navigator.gpu.getPreferredCanvasFormat();
-  context.configure({ device, format, alphaMode: 'opaque' });
-
-  let running = true;
-  device.lost.then((info) => {
-    if (running) {
-      running = false;
-      onLost(info);
-    }
-  });
+  const gpu = await initWebGPU(canvas, { onLost });
+  const { device, context, format } = gpu;
 
   // Fewer particles on small or low-powered devices; ?particles=N overrides.
-  const asked = Number(new URLSearchParams(location.search).get('particles'));
+  const asked = Math.floor(Number(new URLSearchParams(location.search).get('particles')));
   const modest = Math.min(window.innerWidth, window.innerHeight) < 700
     || (navigator.hardwareConcurrency || 4) <= 4;
-  const count = asked > 0 ? Math.min(Math.floor(asked), 400000) : (modest ? 60000 : 140000);
+  const count = asked >= 1 ? Math.min(asked, 400000) : (modest ? 60000 : 140000);
 
   // Particles start scattered in a ball and are pulled into place.
   const particleData = new Float32Array(count * 8);
@@ -317,12 +230,7 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
   });
 
-  const module = device.createShaderModule({ code: SHADER });
-  const info = await module.getCompilationInfo();
-  const errors = info.messages.filter((m) => m.type === 'error');
-  if (errors.length) {
-    throw new Error('shader: ' + errors.map((m) => `${m.lineNum}:${m.linePos} ${m.message}`).join('; '));
-  }
+  const module = await gpu.compileShader(SHADER);
 
   const sharedLayout = device.createBindGroupLayout({
     entries: [
@@ -338,21 +246,23 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
     entries: [{ binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } }],
   });
 
-  const simulatePipeline = device.createComputePipeline({
-    layout: device.createPipelineLayout({ bindGroupLayouts: [sharedLayout, simulateLayout] }),
-    compute: { module, entryPoint: 'simulate' },
-  });
   const additive = { srcFactor: 'one', dstFactor: 'one', operation: 'add' };
-  const drawPipeline = device.createRenderPipeline({
-    layout: device.createPipelineLayout({ bindGroupLayouts: [sharedLayout, drawLayout] }),
-    vertex: { module, entryPoint: 'drawVertex' },
-    fragment: {
-      module,
-      entryPoint: 'drawFragment',
-      targets: [{ format, blend: { color: additive, alpha: additive } }],
-    },
-    primitive: { topology: 'triangle-list' },
-  });
+  const [simulatePipeline, drawPipeline] = await Promise.all([
+    device.createComputePipelineAsync({
+      layout: device.createPipelineLayout({ bindGroupLayouts: [sharedLayout, simulateLayout] }),
+      compute: { module, entryPoint: 'simulate' },
+    }),
+    device.createRenderPipelineAsync({
+      layout: device.createPipelineLayout({ bindGroupLayouts: [sharedLayout, drawLayout] }),
+      vertex: { module, entryPoint: 'drawVertex' },
+      fragment: {
+        module,
+        entryPoint: 'drawFragment',
+        targets: [{ format, blend: { color: additive, alpha: additive } }],
+      },
+      primitive: { topology: 'triangle-list' },
+    }),
+  ]).catch((e) => gpu.giveUp('the GPU refused: ' + e.message));
 
   const sharedGroup = device.createBindGroup({
     layout: sharedLayout,
@@ -371,11 +281,9 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
     entries: [{ binding: 1, resource: { buffer: particleBuffer } }],
   });
 
-  // ---- rings follow the compound ----
+  await gpu.finishSetup();
 
   let ringCount = 0;
-  let shownKey = null;
-
   function applyCompound(compound) {
     const described = describeRings(compound);
     ringCount = described.length;
@@ -384,102 +292,27 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
       ringData.set([r.radius, r.tiltX, r.tiltZ, r.band, r.speed, r.thickness, r.hue, r.gain], k * 8);
     });
     device.queue.writeBuffer(ringBuffer, 0, ringData);
-
-    // Hand out particles in proportion to each ring's share. Walking the
-    // shares with the golden ratio spreads every ring evenly along the
-    // buffer, so drawing only the first part of it (see "active" below)
-    // thins every ring instead of dropping some.
-    const total = described.reduce((sum, r) => sum + r.share, 0);
-    const upTo = [];
-    described.reduce((sum, r) => {
-      upTo.push((sum + r.share) / total);
-      return sum + r.share;
-    }, 0);
-    const assignData = new Uint32Array(count);
-    for (let i = 0; i < count; i++) {
-      const at = ((i + 0.5) * 0.6180339887498949) % 1;
-      let ring = 0;
-      while (ring < upTo.length - 1 && at > upTo[ring]) ring++;
-      assignData[i] = ring;
-    }
-    device.queue.writeBuffer(assignBuffer, 0, assignData);
+    device.queue.writeBuffer(assignBuffer, 0, assignByShare(described.map((r) => r.share), count));
   }
+  const stopWatching = watchCompound(getCompound, (compound) => applyCompound(compound));
+  gpu.onCleanup(stopWatching);
 
-  function followCompound() {
-    const compound = getCompound();
-    const key = compound
-      ? [compound.name, compound.accession, compound.n_peaks, compound.frequencies && compound.frequencies[0]].join('|')
-      : '';
-    if (key !== shownKey) {
-      shownKey = key;
-      applyCompound(compound);
-    }
-  }
-  followCompound();
-  const followTimer = setInterval(followCompound, 1000);
-
-  // ---- what the stream is doing ----
-
-  const spectrum = analyser ? new Uint8Array(analyser.frequencyBinCount) : null;
-  const nyquist = analyser ? analyser.context.sampleRate / 2 : 24000;
-  const bands = new Float32Array(BANDS);
-  let level = 0;
-  let kick = 0;
-  let slowBass = 0;
-  let silentFor = 0;
-
-  function listen(time, dt) {
-    let heard = false;
-    const fresh = new Float32Array(BANDS);
-    if (spectrum) {
-      analyser.getByteFrequencyData(spectrum);
-      for (let b = 0; b < BANDS; b++) {
-        const from = Math.max(1, Math.floor((LOW_HZ * Math.pow(SPAN, b / BANDS)) / nyquist * spectrum.length));
-        const to = Math.min(spectrum.length, Math.max(from + 1, Math.floor((LOW_HZ * Math.pow(SPAN, (b + 1) / BANDS)) / nyquist * spectrum.length)));
-        let sum = 0;
-        for (let i = from; i < to; i++) sum += spectrum[i];
-        fresh[b] = sum / (to - from) / 255;
-        if (sum > 0) heard = true;
-      }
-    }
-    silentFor = heard ? 0 : silentFor + dt;
-    if (silentFor > 2) {
-      // No analyser data (iOS gives none for a live stream, and a paused
-      // player gives silence): keep the cloud breathing by itself.
-      for (let b = 0; b < BANDS; b++) {
-        fresh[b] = 0.22 + 0.16 * Math.sin(time * (0.17 + 0.05 * b) + b * 1.9);
-      }
-    }
-    let sum = 0;
-    for (let b = 0; b < BANDS; b++) {
-      const rate = fresh[b] > bands[b] ? 18 : 3; // quick to rise, slow to fall
-      bands[b] += (fresh[b] - bands[b]) * Math.min(1, dt * rate);
-      sum += bands[b];
-    }
-    level = sum / BANDS;
-    const bass = (bands[0] + bands[1]) / 2;
-    slowBass += (bass - slowBass) * Math.min(1, dt * 2);
-    kick = Math.max(kick * Math.exp(-dt * 7), Math.min(1, Math.max(0, bass - slowBass) * 5));
-  }
-
-  // ---- frame loop ----
+  const listener = createListener(analyser);
+  const pointer = createPointer(canvas);
+  gpu.onCleanup(() => pointer.destroy());
 
   let last = 0;
   let width = 0;
   let height = 0;
-  // A frame is only started once the GPU has finished the previous one, and
-  // if frames stay slow the number of particles simulated and drawn comes
-  // down until they are not. A slow GPU gets a thinner cloud, not a backlog.
   let busy = false;
   let active = count;
-  let slowness = 0; // smoothed seconds per frame
-  let waited = 0; // seconds between the two frames before this one
+  let slowness = 0;
+  let waited = 0;
   const fewest = Math.min(count, 4000);
 
   function fit() {
     const ratio = Math.min(window.devicePixelRatio || 1, 1.5);
-    const w = Math.max(1, Math.floor(canvas.clientWidth * ratio));
-    const h = Math.max(1, Math.floor(canvas.clientHeight * ratio));
+    const [w, h] = gpu.canvasSize(ratio);
     if (w !== width || h !== height) {
       width = canvas.width = w;
       height = canvas.height = h;
@@ -487,90 +320,87 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
   }
 
   function frame(ms) {
-    if (!running) return;
+    if (!gpu.isRunning()) return;
     requestAnimationFrame(frame);
     if (busy) return;
     busy = true;
-    const time = ms / 1000;
-    const real = time - (last || time);
-    const dt = Math.min(0.05, Math.max(0.001, real));
-    last = time;
-    if (real > 0 && !document.hidden) {
-      // A slow GPU is slow frame after frame. One long wait between two
-      // ordinary frames is something else: the tab was in the background, or
-      // the page was busy for a moment. It was counted as a slow frame all
-      // the same: the cloud thinned and then filled again. So a wait counts
-      // for no more than the one before it, and the frames a browser still
-      // asks for now and then from a hidden tab are not counted.
-      slowness += (Math.min(real, waited, 0.5) - slowness) * 0.1;
-      waited = real;
-      if (slowness > 0.045 && active > fewest) {
-        active = Math.max(fewest, Math.floor(active * 0.8));
-        slowness = 0.03;
-      } else if (slowness < 0.02 && active < count) {
-        active = Math.min(count, Math.ceil(active * 1.05));
+    try {
+      const time = ms / 1000;
+      const real = time - (last || time);
+      const dt = Math.min(0.05, Math.max(0.001, real));
+      last = time;
+      if (real > 0 && !document.hidden) {
+        // One long wait after a hidden tab or busy spell is not a slow GPU.
+        slowness += (Math.min(real, waited, 0.5) - slowness) * 0.1;
+        waited = real;
+        if (slowness > 0.045 && active > fewest) {
+          active = Math.max(fewest, Math.floor(active * 0.8));
+          slowness = 0.03;
+        } else if (slowness < 0.02 && active < count) {
+          active = Math.min(count, Math.ceil(active * 1.05));
+        }
       }
+      fit();
+      const { level, kick, bands } = listener.listen(time, dt);
+      const ptr = pointer.step(dt);
+
+      // The camera drifts round the cloud; dragging gently nudges the orbit.
+      const orbit = time * 0.09 + ptr.orbitYaw;
+      const lift = Math.max(-1.2, Math.min(1.2, Math.sin(time * 0.055) * 0.65 + ptr.orbitPitch));
+      const eye = [
+        Math.sin(orbit) * 5.2 * Math.cos(lift),
+        Math.sin(lift) * 5.2,
+        Math.cos(orbit) * 5.2 * Math.cos(lift),
+      ];
+      const aspect = width / height;
+      // Keep the outer rings inside portrait viewports and scale sprite size to match.
+      const upright = Math.min(1, aspect);
+      const fovy = 2 * Math.atan(Math.tan((25 * Math.PI) / 180) / upright);
+      uniformData.set(multiply(perspective(fovy, aspect, 0.1, 100), lookAt(eye, [0, 0, 0])), 0);
+      uniformData[16] = time;
+      uniformData[17] = dt;
+      uniformData[18] = ringCount;
+      uniformData[19] = aspect;
+      uniformData[20] = 0.022 * Math.sqrt(upright);
+      uniformData[21] = level;
+      uniformData[22] = Math.max(kick, ptr.tap * 0.65);
+      uniformData[23] = 0.4 * Math.sqrt(60000 / active);
+      uniformData.set(bands, 24);
+      device.queue.writeBuffer(uniformBuffer, 0, uniformData);
+
+      const encoder = device.createCommandEncoder();
+      const compute = encoder.beginComputePass();
+      compute.setPipeline(simulatePipeline);
+      compute.setBindGroup(0, sharedGroup);
+      compute.setBindGroup(1, simulateGroup);
+      compute.dispatchWorkgroups(Math.ceil(active / 64));
+      compute.end();
+
+      const pass = encoder.beginRenderPass({
+        colorAttachments: [{
+          view: context.getCurrentTexture().createView(),
+          clearValue: PAGE_BG,
+          loadOp: 'clear',
+          storeOp: 'store',
+        }],
+      });
+      pass.setPipeline(drawPipeline);
+      pass.setBindGroup(0, sharedGroup);
+      pass.setBindGroup(1, drawGroup);
+      pass.draw(6, active);
+      pass.end();
+      device.queue.submit([encoder.finish()]);
+      const done = () => { busy = false; };
+      device.queue.onSubmittedWorkDone().then(done, done);
+    } catch (e) {
+      busy = false;
     }
-    fit();
-    listen(time, dt);
-
-    // The camera drifts round the cloud, as it did round the rings.
-    const orbit = time * 0.09;
-    const lift = Math.sin(time * 0.055) * 0.65;
-    const eye = [
-      Math.sin(orbit) * 5.2 * Math.cos(lift), Math.sin(lift) * 5.2, Math.cos(orbit) * 5.2 * Math.cos(lift),
-    ];
-    const aspect = width / height;
-    // The camera's 50 degrees are top to bottom. In a window held upright
-    // that leaves half as much side to side, and the outer rings ran off both
-    // edges. So there the 50 degrees are side to side instead, and the
-    // particles are drawn smaller so the smaller cloud is not a smear.
-    const upright = Math.min(1, aspect);
-    const fovy = 2 * Math.atan(Math.tan((25 * Math.PI) / 180) / upright);
-    uniformData.set(multiply(perspective(fovy, aspect, 0.1, 100), lookAt(eye, [0, 0, 0])), 0);
-    uniformData[16] = time;
-    uniformData[17] = dt;
-    uniformData[18] = ringCount;
-    uniformData[19] = aspect;
-    uniformData[20] = 0.022 * Math.sqrt(upright); // sprite size
-    uniformData[21] = level;
-    uniformData[22] = kick;
-    uniformData[23] = 0.4 * Math.sqrt(60000 / active); // per-particle glow: fewer particles, each brighter
-    uniformData.set(bands, 24);
-    device.queue.writeBuffer(uniformBuffer, 0, uniformData);
-
-    const encoder = device.createCommandEncoder();
-    const compute = encoder.beginComputePass();
-    compute.setPipeline(simulatePipeline);
-    compute.setBindGroup(0, sharedGroup);
-    compute.setBindGroup(1, simulateGroup);
-    compute.dispatchWorkgroups(Math.ceil(active / 64));
-    compute.end();
-
-    const pass = encoder.beginRenderPass({
-      colorAttachments: [{
-        view: context.getCurrentTexture().createView(),
-        clearValue: { r: 0.0667, g: 0.0667, b: 0.0667, a: 1 }, // the page's #111
-        loadOp: 'clear',
-        storeOp: 'store',
-      }],
-    });
-    pass.setPipeline(drawPipeline);
-    pass.setBindGroup(0, sharedGroup);
-    pass.setBindGroup(1, drawGroup);
-    pass.draw(6, active);
-    pass.end();
-    device.queue.submit([encoder.finish()]);
-    const done = () => { busy = false; };
-    device.queue.onSubmittedWorkDone().then(done, done);
   }
   requestAnimationFrame(frame);
 
   return {
     stop() {
-      running = false;
-      clearInterval(followTimer);
-      device.destroy();
+      gpu.stop();
     },
   };
 }

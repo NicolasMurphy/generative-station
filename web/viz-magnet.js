@@ -3,21 +3,20 @@
 // Each voiced peak is a beam of ions leaving a slit and bending through a
 // 180° arc (radius grows with frequency) onto a detector plate, where a bar
 // builds up to the peak's strength. Ions leave with a small angular spread,
-// which the half circle refocuses, so beams are crescents.
-//
-// Audio: energy near a peak sends more ions into its beam, kicks send a
-// burst into all of them. Flight takes a second or so, so you see the
-// sound travel. Without audio (e.g. iOS) a slow internal swell stands in.
-// A new compound closes the slit and lets the plate clear first.
+// which the half circle refocuses, so beams are crescents. Dragging nudges
+// the magnetic field strength, sweeping the arcs wider or tighter; tapping
+// sends an ion pulse from the slit.
 //
 // start(canvas, analyser, { getCompound, onLost }) draws until the returned
 // stop() is called. Throws if WebGPU is unavailable.
 
-const BANDS = 8; // log-spaced analyser bands, LOW_HZ .. LOW_HZ * SPAN
-const LOW_HZ = 40;
-const SPAN = 400;
-const MAX_BEAMS = 32; // the station voices at most this many peaks too
-const PEAK_FLOOR = 0.01;
+import {
+  MAX_PEAKS, PAGE_BG, PALETTE_WGSL,
+  assignByShare, bandOf, createListener, createPointer,
+  initWebGPU, voicedPeaks, watchCompound,
+} from '/viz-common.js';
+
+const MAX_BEAMS = MAX_PEAKS;
 const SLOTS = 256; // how much of what was sent is remembered, in steps
 const SLOT_RATE = 30; // steps to a second
 const NARROWEST = 0.3; // the lowest peak's circle, the highest's being 1
@@ -63,27 +62,16 @@ fn pcg(v: u32) -> u32 {
   return (word >> 22u) ^ word;
 }
 
-// The same number between 0 and 1 for the same ion, every frame.
 fn chance(ion: u32, which: u32) -> f32 {
   return f32(pcg(ion * 16u + which) >> 8u) / 16777216.0;
 }
 
-// Warm for the lowest, through green, to blue for the highest: the same
-// order as in the other visuals.
-fn palette(h: f32) -> vec3f {
-  let t = clamp(h, 0.0, 1.0);
-  let low = vec3f(1.0, 0.28, 0.12);
-  let mid = vec3f(0.22, 1.0, 0.4);
-  let high = vec3f(0.18, 0.4, 1.0);
-  return select(mix(mid, high, (t - 0.5) * 2.0), mix(low, mid, t * 2.0), t < 0.5);
-}
+${PALETTE_WGSL}
 
-// A place in the instrument, on the canvas.
 fn place(p: vec2f) -> vec2f {
   return u.origin + u.along * p.x + u.away * p.y;
 }
 
-// How much was being sent into a beam some seconds ago.
 fn sentThen(beam: u32, ago: f32) -> f32 {
   var s = u.slot - ago * ${SLOT_RATE}.0;
   s = s - floor(s / ${SLOTS}.0) * ${SLOTS}.0;
@@ -110,30 +98,21 @@ fn ionVertex(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -
   let k = assign[ii];
   let b = beams[k];
 
-  // Most leave the slit very nearly straight, and those are the beam's
-  // bright line; the rest leave well to one side or the other, and are the
-  // haze about it. Leaning towards the plate is positive.
   let side = chance(ii, 0u) + chance(ii, 1u) + chance(ii, 2u) - 1.5;
   let lean = u.spread * side * select(1.0, 0.09, chance(ii, 3u) < 0.6);
-  // Nor are they all quite as fast, which is what gives a line on the
-  // plate its width.
   let radius = b.radius * (1.0 + 0.006 * (chance(ii, 4u) + chance(ii, 8u) - 1.0));
   let part = fract(chance(ii, 5u) + b.phase);
   let turned = part * (PI - 2.0 * lean);
   let p = radius * vec2f(cos(lean) - cos(lean + turned), sin(lean + turned) - sin(lean));
   let heading = vec2f(sin(lean + turned), cos(lean + turned));
 
-  // An ion is drawn as a short streak along its way, a few pixels long
-  // whatever the size of the canvas.
   let forward = normalize((u.along * heading.x + u.away * heading.y) / u.pixel);
   let aside = vec2f(-forward.y, forward.x);
   let streak = 0.7 + 0.6 * chance(ii, 6u);
   let offset = forward * corner.x * u.long * streak + aside * corner.y * u.wide;
 
-  // It is as bright as the beam was when it left.
   let level = sentThen(k, part * b.time);
   let sparkle = 0.35 + 1.3 * chance(ii, 7u) * chance(ii, 6u);
-  // and brightest where it strikes
   let strikes = 1.0 + 1.5 * smoothstep(0.965, 1.0, part);
 
   var out: Ion;
@@ -159,9 +138,6 @@ struct Mark {
   @location(2) kind: f32,
 };
 
-// Three things are drawn here: a line for every beam, standing on the
-// plate on the side away from the magnet; a glow where the beam strikes;
-// and the plate.
 @vertex
 fn markVertex(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> Mark {
   var corners = array<vec2f, 6>(
@@ -174,13 +150,13 @@ fn markVertex(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) 
   let b = beams[k];
   let alongPx = normalize(u.along / u.pixel);
   let awayPx = normalize(u.away / u.pixel);
-  let unit = length(u.along / u.pixel); // a radius, in pixels
+  let unit = length(u.along / u.pixel);
 
   var out: Mark;
   out.kind = f32(kind);
   out.uv = corner;
   out.colour = vec3f(0.0);
-  out.pos = vec4f(2.0, 2.0, 0.0, 1.0); // nowhere, unless it is one of the three
+  out.pos = vec4f(2.0, 2.0, 0.0, 1.0);
   if (kind == 2u) {
     if (k == 0u) {
       let middle = place(vec2f(1.0, 0.0));
@@ -213,14 +189,12 @@ fn markVertex(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) 
 fn markFragment(mark: Mark) -> @location(0) vec4f {
   var a = 0.0;
   if (mark.kind < 0.5) {
-    // a line: soft at its sides, fading towards its tip
     let up = 0.5 + 0.5 * mark.uv.y;
     a = exp(-3.0 * mark.uv.x * mark.uv.x) * (1.0 - 0.6 * up) * (1.0 - smoothstep(0.9, 1.0, up));
   } else if (mark.kind < 1.5) {
     let d = dot(mark.uv, mark.uv);
     a = exp(-d * 4.0) * step(d, 1.0);
   } else {
-    // the plate, with the slit in it
     let x = 1.0 + 1.07 * mark.uv.x;
     a = exp(-3.0 * mark.uv.y * mark.uv.y) * smoothstep(0.012, 0.03, abs(x))
       * (1.0 - smoothstep(0.96, 1.0, abs(mark.uv.x)));
@@ -234,44 +208,18 @@ fn markFragment(mark: Mark) -> @location(0) vec4f {
 
 @vertex
 fn showVertex(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4f {
-  // one triangle that covers the canvas
   var corners = array<vec2f, 3>(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
   return vec4f(corners[vi], 0.0, 1.0);
 }
 
 @fragment
 fn showFragment(@builtin(position) at: vec4f) -> @location(0) vec4f {
-  // Where ions cross or crowd together their light adds up, towards white
-  // and not past it.
   let lit = 1.0 - exp(-textureLoad(gathered, vec2i(at.xy), 0).rgb);
-  let page = vec3f(0.0667); // the page's #111
+  let page = vec3f(0.0667);
   return vec4f(page + (1.0 - page) * lit, 1.0);
 }
 `;
 
-// ---- the beams a compound sends through the magnet ------------------------------
-
-// Position of a frequency on the analyser's band axis, 0..1.
-function bandOf(hz) {
-  return Math.min(1, Math.max(0, Math.log(hz / LOW_HZ) / Math.log(SPAN)));
-}
-
-// The peaks the station voices: at most MAX_BEAMS, strongest first, none
-// more than 40 dB below the strongest. Same rule as piece.scd.
-function voicedPeaks(compound) {
-  const freqs = (compound && compound.frequencies) || [];
-  const amps = (compound && compound.amplitudes) || [];
-  let peaks = freqs.map((f, i) => ({ f, a: amps[i] })).filter((p) => p.f > 0 && p.a >= 0);
-  const top = Math.max(0, ...peaks.map((p) => p.a));
-  if (!peaks.length || top <= 0) return null;
-  peaks = peaks.filter((p) => p.a >= top * PEAK_FLOOR);
-  if (peaks.length > MAX_BEAMS) {
-    peaks = peaks.sort((p, q) => q.a - p.a).slice(0, MAX_BEAMS);
-  }
-  return peaks.sort((p, q) => p.f - q.f).map((p) => ({ f: p.f, a: p.a / top }));
-}
-
-// With no compound: four plain beams, dimly.
 function idlePeaks() {
   return [100, 200, 400, 800].map((f) => ({ f, a: 1, idle: true }));
 }
@@ -284,12 +232,8 @@ function describeBeams(compound) {
   const idle = !!peaks[0].idle;
   return {
     idle,
-    // A compound of few peaks has room for beams that open wide; one of
-    // many has to keep them narrow, or they would all be one.
     spread: Math.min(0.15, Math.max(0.06, 0.3 / Math.sqrt(peaks.length))),
     beams: peaks.map((p, k) => {
-      // the lowest peak on the narrowest circle, the highest on the
-      // widest; a lone peak between them
       const x = span > 0 ? (logs[k] - lo) / span : 0.5;
       const radius = NARROWEST + (1 - NARROWEST) * x;
       const strength = Math.sqrt(p.a);
@@ -300,42 +244,20 @@ function describeBeams(compound) {
         band: bandOf(p.f),
         strength,
         gain: idle ? 0.4 : 0.4 + 0.6 * strength,
-        // of the ions: a wide circle is a longer way to fill
         share: (idle ? 1 : strength + 0.08) * (0.4 + 0.6 * radius),
       };
     }),
   };
 }
 
-// ---- the visual ----------------------------------------------------------------
-
 export async function start(canvas, analyser, { getCompound = () => null, onLost = () => {} } = {}) {
-  if (!navigator.gpu) throw new Error('WebGPU is not available in this browser');
-  const adapter = await navigator.gpu.requestAdapter();
-  if (!adapter) throw new Error('no WebGPU adapter');
-  const device = await adapter.requestDevice();
-  const context = canvas.getContext('webgpu');
-  if (!context) throw new Error('no WebGPU canvas context');
-  const format = navigator.gpu.getPreferredCanvasFormat();
-  context.configure({ device, format, alphaMode: 'opaque' });
+  const gpu = await initWebGPU(canvas, { onLost });
+  const { device, context, format } = gpu;
 
-  let running = true;
-  device.lost.then((info) => {
-    if (running) {
-      running = false;
-      onLost(info);
-    }
-  });
-
-  // Fewer ions on small or low-powered devices; ?particles=N overrides.
-  const asked = Number(new URLSearchParams(location.search).get('particles'));
+  const asked = Math.floor(Number(new URLSearchParams(location.search).get('particles')));
   const modest = Math.min(window.innerWidth, window.innerHeight) < 700
     || (navigator.hardwareConcurrency || 4) <= 4;
-  const count = asked > 0 ? Math.min(Math.floor(asked), 400000) : (modest ? 50000 : 110000);
-
-  // Anything the GPU will not do is asked about once everything is set up,
-  // so that the page can turn to another visual instead of an empty one.
-  device.pushErrorScope('validation');
+  const count = asked >= 1 ? Math.min(asked, 400000) : (modest ? 50000 : 110000);
 
   const uniformData = new Float32Array(16);
   const uniformBuffer = device.createBuffer({
@@ -347,7 +269,6 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
     size: beamData.byteLength,
     usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
   });
-  // What was sent into each beam over the last few seconds, as a ring.
   const sent = new Float32Array(MAX_BEAMS * SLOTS);
   const sentBuffer = device.createBuffer({
     size: sent.byteLength,
@@ -358,12 +279,7 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
     usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
   });
 
-  const module = device.createShaderModule({ code: SHADER });
-  const info = await module.getCompilationInfo();
-  const errors = info.messages.filter((m) => m.type === 'error');
-  if (errors.length) {
-    throw new Error('shader: ' + errors.map((m) => `${m.lineNum}:${m.linePos} ${m.message}`).join('; '));
-  }
+  const module = await gpu.compileShader(SHADER);
 
   const sharedLayout = device.createBindGroupLayout({
     entries: [
@@ -376,37 +292,39 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
   const showLayout = device.createBindGroupLayout({
     entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } }],
   });
-  // The light is added up in a picture of its own, which can hold more
-  // than white, and brought onto the page from there.
+
   const GATHERED = 'rgba16float';
   const additive = { srcFactor: 'one', dstFactor: 'one', operation: 'add' };
   const gatherLayout = device.createPipelineLayout({ bindGroupLayouts: [sharedLayout] });
-  const ionPipeline = device.createRenderPipeline({
-    layout: gatherLayout,
-    vertex: { module, entryPoint: 'ionVertex' },
-    fragment: {
-      module,
-      entryPoint: 'ionFragment',
-      targets: [{ format: GATHERED, blend: { color: additive, alpha: additive } }],
-    },
-    primitive: { topology: 'triangle-list' },
-  });
-  const markPipeline = device.createRenderPipeline({
-    layout: gatherLayout,
-    vertex: { module, entryPoint: 'markVertex' },
-    fragment: {
-      module,
-      entryPoint: 'markFragment',
-      targets: [{ format: GATHERED, blend: { color: additive, alpha: additive } }],
-    },
-    primitive: { topology: 'triangle-list' },
-  });
-  const showPipeline = device.createRenderPipeline({
-    layout: device.createPipelineLayout({ bindGroupLayouts: [sharedLayout, showLayout] }),
-    vertex: { module, entryPoint: 'showVertex' },
-    fragment: { module, entryPoint: 'showFragment', targets: [{ format }] },
-    primitive: { topology: 'triangle-list' },
-  });
+  const [ionPipeline, markPipeline, showPipeline] = await Promise.all([
+    device.createRenderPipelineAsync({
+      layout: gatherLayout,
+      vertex: { module, entryPoint: 'ionVertex' },
+      fragment: {
+        module,
+        entryPoint: 'ionFragment',
+        targets: [{ format: GATHERED, blend: { color: additive, alpha: additive } }],
+      },
+      primitive: { topology: 'triangle-list' },
+    }),
+    device.createRenderPipelineAsync({
+      layout: gatherLayout,
+      vertex: { module, entryPoint: 'markVertex' },
+      fragment: {
+        module,
+        entryPoint: 'markFragment',
+        targets: [{ format: GATHERED, blend: { color: additive, alpha: additive } }],
+      },
+      primitive: { topology: 'triangle-list' },
+    }),
+    device.createRenderPipelineAsync({
+      layout: device.createPipelineLayout({ bindGroupLayouts: [sharedLayout, showLayout] }),
+      vertex: { module, entryPoint: 'showVertex' },
+      fragment: { module, entryPoint: 'showFragment', targets: [{ format }] },
+      primitive: { topology: 'triangle-list' },
+    }),
+  ]).catch((e) => gpu.giveUp('the GPU refused: ' + e.message));
+
   const sharedGroup = device.createBindGroup({
     layout: sharedLayout,
     entries: [
@@ -417,12 +335,9 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
     ],
   });
 
-  // ---- the beams follow the compound ----
-
-  let shown = null; // what is in the magnet
-  let waiting = null; // what goes in once the magnet is empty
-  let shownKey = null;
-  let shut = 0; // seconds the slit stays shut for yet
+  let shown = null;
+  let waiting = null;
+  let shut = 0;
   const phase = new Float64Array(MAX_BEAMS);
   const bar = new Float32Array(MAX_BEAMS);
 
@@ -431,105 +346,27 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
     sent.fill(0);
     bar.fill(0);
     for (let k = 0; k < MAX_BEAMS; k++) phase[k] = Math.random();
-
-    // Hand out ions in proportion to each beam's share. Walking the shares
-    // with the golden ratio spreads every beam evenly along the buffer, so
-    // drawing only the first part of it (see "active" below) thins every
-    // beam instead of dropping some.
-    const total = described.beams.reduce((sum, b) => sum + b.share, 0);
-    const upTo = [];
-    described.beams.reduce((sum, b) => {
-      upTo.push((sum + b.share) / total);
-      return sum + b.share;
-    }, 0);
-    const assignData = new Uint32Array(count);
-    for (let i = 0; i < count; i++) {
-      const at = ((i + 0.5) * 0.6180339887498949) % 1;
-      let beam = 0;
-      while (beam < upTo.length - 1 && at > upTo[beam]) beam++;
-      assignData[i] = beam;
-    }
-    device.queue.writeBuffer(assignBuffer, 0, assignData);
+    device.queue.writeBuffer(assignBuffer, 0, assignByShare(described.beams.map((b) => b.share), count));
   }
 
-  function followCompound() {
-    const compound = getCompound();
-    const key = compound
-      ? [compound.name, compound.accession, compound.n_peaks, compound.frequencies && compound.frequencies[0]].join('|')
-      : '';
-    if (key === shownKey) return;
-    shownKey = key;
+  const stopWatching = watchCompound(getCompound, (compound) => {
     const described = describeBeams(compound);
     if (!shown) {
       load(described);
       return;
     }
-    // The slit is shut until the last ion of the old compound has landed
-    // and its lines have left the plate. A compound that arrives meanwhile
-    // takes the waiting one's place.
     if (!waiting) shut = Math.max(...shown.beams.map((b) => b.time)) + 2.2;
     waiting = described;
-  }
-  followCompound();
-  const followTimer = setInterval(followCompound, 1000);
+  });
+  gpu.onCleanup(stopWatching);
 
-  // ---- what the stream is doing ----
+  const listener = createListener(analyser);
+  const pointer = createPointer(canvas);
+  gpu.onCleanup(() => pointer.destroy());
 
-  const spectrum = analyser ? new Uint8Array(analyser.frequencyBinCount) : null;
-  const nyquist = analyser ? analyser.context.sampleRate / 2 : 24000;
-  const bands = new Float32Array(BANDS);
-  let level = 0;
-  let kick = 0;
-  let slowBass = 0;
-  let silentFor = 0;
+  let written = null;
+  let fieldShift = 0; // magnetic field tweak while dragging, springs back to 0
 
-  function listen(time, dt) {
-    let heard = false;
-    const fresh = new Float32Array(BANDS);
-    if (spectrum) {
-      analyser.getByteFrequencyData(spectrum);
-      for (let b = 0; b < BANDS; b++) {
-        const from = Math.max(1, Math.floor((LOW_HZ * Math.pow(SPAN, b / BANDS)) / nyquist * spectrum.length));
-        const to = Math.min(spectrum.length, Math.max(from + 1, Math.floor((LOW_HZ * Math.pow(SPAN, (b + 1) / BANDS)) / nyquist * spectrum.length)));
-        let sum = 0;
-        for (let i = from; i < to; i++) sum += spectrum[i];
-        fresh[b] = sum / (to - from) / 255;
-        if (sum > 0) heard = true;
-      }
-    }
-    silentFor = heard ? 0 : silentFor + dt;
-    if (silentFor > 2) {
-      // No analyser data (iOS gives none for a live stream, and a paused
-      // player gives silence): a slow swell takes the stream's place.
-      for (let b = 0; b < BANDS; b++) {
-        fresh[b] = 0.22 + 0.16 * Math.sin(time * (0.17 + 0.05 * b) + b * 1.9);
-      }
-    }
-    let sum = 0;
-    for (let b = 0; b < BANDS; b++) {
-      const rate = fresh[b] > bands[b] ? 18 : 3; // quick to rise, slow to fall
-      bands[b] += (fresh[b] - bands[b]) * Math.min(1, dt * rate);
-      sum += bands[b];
-    }
-    level = sum / BANDS;
-    const bass = (bands[0] + bands[1]) / 2;
-    slowBass += (bass - slowBass) * Math.min(1, dt * 2);
-    kick = Math.max(kick * Math.exp(-dt * 7), Math.min(1, Math.max(0, bass - slowBass) * 5));
-  }
-
-  // Energy of the stream around a peak: 0 is the lowest band, 1 the highest.
-  function bandEnergy(b) {
-    const x = Math.min(1, Math.max(0, b)) * (BANDS - 1);
-    const i = Math.floor(x);
-    const j = Math.min(i + 1, BANDS - 1);
-    return bands[i] + (bands[j] - bands[i]) * (x - i);
-  }
-
-  // ---- what is sent, and what lands ----
-
-  let written = null; // the last step of the ring that has been written
-
-  // How much was sent into a beam some seconds ago.
   function sentThen(k, slot, ago) {
     let s = (slot - ago * SLOT_RATE) % SLOTS;
     if (s < 0) s += SLOTS;
@@ -538,10 +375,7 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
     return sent[k * SLOTS + i] + (sent[k * SLOTS + j] - sent[k * SLOTS + i]) * (s - Math.floor(s));
   }
 
-  // What is sent is remembered by the clock, so the ions keep to the clock
-  // too, however slowly the frames come: "passed" is the time since the
-  // last frame, where "dt" is never more than a quick frame's worth.
-  function send(time, dt, passed) {
+  function send(time, dt, passed, kick, ptr) {
     if (waiting) {
       shut -= passed;
       if (shut <= 0) {
@@ -549,21 +383,24 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
         waiting = null;
       }
     }
+    // Dragging nudges the magnetic field strength, bending all ion arcs wider or tighter.
+    fieldShift = Math.max(-0.24, Math.min(0.14, fieldShift + (ptr.dragX - ptr.dragY) * 0.45));
+    if (!ptr.down) fieldShift *= Math.exp(-dt * 1.8);
+    const fieldScale = 1 + fieldShift;
+
     const open = waiting ? 0 : 1;
     const now = time * SLOT_RATE;
     const step = Math.floor(now);
-    // Now, and the step after it, which an ion that has only just left is
-    // read against. After a pause the whole ring is what is sent now.
     const from = written === null ? step : Math.max(written + 1, step + 1 - SLOTS);
     shown.beams.forEach((b, k) => {
-      const sending = open * (0.3 + 1.5 * bandEnergy(b.band) + 0.7 * kick);
+      const sending = open * (0.3 + 1.5 * listener.bandEnergy(b.band) + 0.7 * kick + 1.1 * ptr.tap);
       for (let s = from; s <= step + 1; s++) sent[k * SLOTS + (s % SLOTS)] = sending;
       phase[k] = (phase[k] + passed / b.time) % 1;
       const lands = sentThen(k, now, b.time);
-      // A line stands on the plate for as long as something lands there.
       bar[k] += ((lands > 0.02 ? 1 : 0) - bar[k]) * Math.min(1, dt * 1.6);
+      const radius = Math.min(1.03, Math.max(0.16, b.radius * fieldScale));
       beamData.set([
-        b.radius, b.time, phase[k], b.hue,
+        radius, b.time, phase[k], b.hue,
         b.gain, bar[k] * (0.12 + 0.88 * b.strength), lands, 0,
       ], k * 8);
     });
@@ -573,20 +410,15 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
     return now % SLOTS;
   }
 
-  // ---- frame loop ----
-
   let last = 0;
   let width = 0;
   let height = 0;
-  let gathered = null; // the picture the light is added up in
+  let gathered = null;
   let showGroup = null;
-  // A frame is only started once the GPU has finished the previous one, and
-  // if frames stay slow the number of ions drawn comes down until they are
-  // not. A slow GPU gets thinner beams, not a backlog.
   let busy = false;
   let active = count;
-  let slowness = 0; // smoothed seconds per frame
-  let waited = 0; // seconds between the two frames before this one
+  let slowness = 0;
+  let waited = 0;
   const fewest = Math.min(count, 4000);
   let shine = 0;
 
@@ -612,24 +444,16 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
     return ratio;
   }
 
-  // Where the instrument stands on the canvas. A wide window has the plate
-  // along its foot and the beams swing up and over to the right. A window
-  // held upright has the plate up its right-hand side, clear of the words,
-  // and the beams swing out to the left and upward. Returns the slit, the
-  // two directions and the size of a radius, in pixels from the top left.
   function stand(ratio) {
     const css = (n) => n * ratio;
-    const reach = 1.13; // the widest beam's furthest from the plate
+    const reach = 1.13;
     if (width >= height) {
       const bars = 0.26;
       const top = css(84);
       const foot = css(36);
-      const unit = Math.min((0.9 * width) / 2.14, (height - top - foot) / (reach + bars));
+      const unit = Math.max(1, Math.min((0.9 * width) / 2.14, (height - top - foot) / (reach + bars)));
       const plate = top + (height - top - foot - (reach + bars) * unit) / 2 + reach * unit;
       let left = (width - 2.14 * unit) / 2;
-      // In a low window the plate comes down beside the words at the foot
-      // of the page, and the instrument stands to the right of them if
-      // there is room.
       if (plate > height - css(110)) {
         left = Math.max(left, Math.min(css(372), width - 2.14 * unit - css(12)));
       }
@@ -638,110 +462,98 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
     const bars = 0.2;
     const side = css(10);
     const top = css(150);
-    // On a phone the words at the foot of the page are five lines tall,
-    // and the slit, the brightest place, would lie on top of them.
     const foot = css(width <= css(640) ? 160 : 84);
-    const unit = Math.min((width - 2 * side) / (reach + bars), (height - top - foot) / 2.14);
+    const unit = Math.max(1, Math.min((width - 2 * side) / (reach + bars), (height - top - foot) / 2.14));
     const plate = width - side - bars * unit - (width - 2 * side - (reach + bars) * unit) / 2;
     const slit = height - foot - (height - top - foot - 2.14 * unit) / 2 - 0.07 * unit;
     return { slit: [plate, slit], along: [0, -unit], away: [-unit, 0], unit, bars };
   }
 
   function frame(ms) {
-    if (!running) return;
+    if (!gpu.isRunning()) return;
     requestAnimationFrame(frame);
     if (busy) return;
     busy = true;
-    const time = ms / 1000;
-    const real = time - (last || time);
-    const dt = Math.min(0.05, Math.max(0.001, real));
-    last = time;
-    if (real > 0 && !document.hidden) {
-      // A slow GPU is slow frame after frame. One long wait between two
-      // ordinary frames is something else: the tab was in the background, or
-      // the page was busy for a moment. It was counted as a slow frame all
-      // the same: the beams thinned and then filled again. So a wait counts
-      // for no more than the one before it, and the frames a browser still
-      // asks for now and then from a hidden tab are not counted.
-      slowness += (Math.min(real, waited, 0.5) - slowness) * 0.1;
-      waited = real;
-      if (slowness > 0.045 && active > fewest) {
-        active = Math.max(fewest, Math.floor(active * 0.8));
-        slowness = 0.03;
-      } else if (slowness < 0.02 && active < count) {
-        active = Math.min(count, Math.ceil(active * 1.05));
+    try {
+      const time = ms / 1000;
+      const real = time - (last || time);
+      const dt = Math.min(0.05, Math.max(0.001, real));
+      last = time;
+      if (real > 0 && !document.hidden) {
+        slowness += (Math.min(real, waited, 0.5) - slowness) * 0.1;
+        waited = real;
+        if (slowness > 0.045 && active > fewest) {
+          active = Math.max(fewest, Math.floor(active * 0.8));
+          slowness = 0.03;
+        } else if (slowness < 0.02 && active < count) {
+          active = Math.min(count, Math.ceil(active * 1.05));
+        }
       }
+      const ratio = fit();
+      const { kick } = listener.listen(time, dt);
+      const ptr = pointer.step(dt);
+      const slot = send(time, dt, Math.min(Math.max(real, 0), 1), kick, ptr);
+      shine += ((shown.idle ? 0.6 : 1) - shine) * Math.min(1, dt * 0.8);
+
+      const at = stand(ratio);
+      const toClip = (v) => [(2 * v[0]) / width, (-2 * v[1]) / height];
+      const long = Math.min(11, Math.max(4.5, 0.02 * at.unit));
+      const wide = Math.min(2.6, Math.max(1.3, 0.0045 * at.unit));
+      const glow = 4.5 * shine * (at.unit * at.unit) / (active * long * wide);
+      uniformData.set([
+        (2 * at.slit[0]) / width - 1, 1 - (2 * at.slit[1]) / height,
+        ...toClip(at.along),
+        ...toClip(at.away),
+        2 / width, 2 / height,
+        slot, shown.spread, glow, long,
+        wide, shown.beams.length, at.bars, 0.09 * shine,
+      ], 0);
+      device.queue.writeBuffer(uniformBuffer, 0, uniformData);
+
+      const encoder = device.createCommandEncoder();
+      const gather = encoder.beginRenderPass({
+        colorAttachments: [{
+          view: gathered.createView(),
+          clearValue: { r: 0, g: 0, b: 0, a: 1 },
+          loadOp: 'clear',
+          storeOp: 'store',
+        }],
+      });
+      gather.setBindGroup(0, sharedGroup);
+      gather.setPipeline(ionPipeline);
+      gather.draw(6, active);
+      gather.setPipeline(markPipeline);
+      gather.draw(6, 2 * MAX_BEAMS + 1);
+      gather.end();
+
+      const show = encoder.beginRenderPass({
+        colorAttachments: [{
+          view: context.getCurrentTexture().createView(),
+          clearValue: PAGE_BG,
+          loadOp: 'clear',
+          storeOp: 'store',
+        }],
+      });
+      show.setPipeline(showPipeline);
+      show.setBindGroup(0, sharedGroup);
+      show.setBindGroup(1, showGroup);
+      show.draw(3);
+      show.end();
+      device.queue.submit([encoder.finish()]);
+      const done = () => { busy = false; };
+      device.queue.onSubmittedWorkDone().then(done, done);
+    } catch (e) {
+      busy = false;
     }
-    const ratio = fit();
-    listen(time, dt);
-    const slot = send(time, dt, Math.min(Math.max(real, 0), 1));
-    shine += ((shown.idle ? 0.6 : 1) - shine) * Math.min(1, dt * 0.8);
-
-    const at = stand(ratio);
-    const toClip = (v) => [(2 * v[0]) / width, (-2 * v[1]) / height];
-    const long = Math.min(11, Math.max(4.5, 0.02 * at.unit));
-    const wide = Math.min(2.6, Math.max(1.3, 0.0045 * at.unit));
-    // The fewer ions, the smaller they are drawn or the further apart they
-    // lie, the brighter each has to be for the beams to be as bright.
-    const glow = 4.5 * shine * (at.unit * at.unit) / (active * long * wide);
-    uniformData.set([
-      (2 * at.slit[0]) / width - 1, 1 - (2 * at.slit[1]) / height,
-      ...toClip(at.along),
-      ...toClip(at.away),
-      2 / width, 2 / height,
-      slot, shown.spread, glow, long,
-      wide, shown.beams.length, at.bars, 0.09 * shine,
-    ], 0);
-    device.queue.writeBuffer(uniformBuffer, 0, uniformData);
-
-    const encoder = device.createCommandEncoder();
-    const gather = encoder.beginRenderPass({
-      colorAttachments: [{
-        view: gathered.createView(),
-        clearValue: { r: 0, g: 0, b: 0, a: 1 },
-        loadOp: 'clear',
-        storeOp: 'store',
-      }],
-    });
-    gather.setBindGroup(0, sharedGroup);
-    gather.setPipeline(ionPipeline);
-    gather.draw(6, active);
-    gather.setPipeline(markPipeline);
-    gather.draw(6, 2 * MAX_BEAMS + 1);
-    gather.end();
-
-    const show = encoder.beginRenderPass({
-      colorAttachments: [{
-        view: context.getCurrentTexture().createView(),
-        clearValue: { r: 0.0667, g: 0.0667, b: 0.0667, a: 1 }, // the page's #111
-        loadOp: 'clear',
-        storeOp: 'store',
-      }],
-    });
-    show.setPipeline(showPipeline);
-    show.setBindGroup(0, sharedGroup);
-    show.setBindGroup(1, showGroup);
-    show.draw(3);
-    show.end();
-    device.queue.submit([encoder.finish()]);
-    const done = () => { busy = false; };
-    device.queue.onSubmittedWorkDone().then(done, done);
   }
+
   fit();
-  const refused = await device.popErrorScope();
-  if (refused) {
-    running = false;
-    clearInterval(followTimer);
-    device.destroy();
-    throw new Error('the GPU refused: ' + refused.message);
-  }
+  await gpu.finishSetup();
   requestAnimationFrame(frame);
 
   return {
     stop() {
-      running = false;
-      clearInterval(followTimer);
-      device.destroy();
+      gpu.stop();
     },
   };
 }
