@@ -109,6 +109,15 @@ export function assignByShare(shares, count) {
 // Eight log-spaced audio bands plus loudness and bass-onset kick detection.
 // Where the browser gives silence (iOS live streams or paused audio), a slow
 // autonomous swell stands in after two seconds.
+//
+// The swell used to come on all at once, and the bass leaping up from nothing
+// was taken for a kick at full strength: two seconds after a visual started
+// with no sound, and two seconds after a pause, the sand jumped, the bloom
+// burst and the film threw a ring, for a beat that was never played. A
+// visual that starts with no sound now starts in the swell, a sound that
+// stops gives way to it over a few seconds, and the swell is never a kick.
+const SWELL_AFTER = 2; // seconds of silence
+const SWELL_IN = 3;    // seconds for the swell to come up
 export function createListener(analyser) {
   const spectrum = analyser ? new Uint8Array(analyser.frequencyBinCount) : null;
   const nyquist = analyser ? analyser.context.sampleRate / 2 : 24000;
@@ -117,7 +126,7 @@ export function createListener(analyser) {
   let level = 0;
   let kick = 0;
   let slowBass = 0;
-  let silentFor = 0;
+  let silentFor = SWELL_AFTER + SWELL_IN; // nothing heard yet: no silence to wait out
 
   function listen(time, dt) {
     let heard = false;
@@ -139,10 +148,13 @@ export function createListener(analyser) {
         if (sum > 0) heard = true;
       }
     }
-    silentFor = heard ? 0 : silentFor + dt;
-    if (silentFor > 2) {
+    silentFor = heard ? 0 : Math.min(silentFor + dt, SWELL_AFTER + SWELL_IN);
+    const swelling = silentFor > SWELL_AFTER;
+    if (swelling) {
+      const x = (silentFor - SWELL_AFTER) / SWELL_IN;
+      const risen = x * x * (3 - 2 * x);
       for (let b = 0; b < BANDS; b++) {
-        fresh[b] = 0.22 + 0.16 * Math.sin(time * (0.17 + 0.05 * b) + b * 1.9);
+        fresh[b] = risen * (0.22 + 0.16 * Math.sin(time * (0.17 + 0.05 * b) + b * 1.9));
       }
     }
     let sum = 0;
@@ -154,7 +166,8 @@ export function createListener(analyser) {
     level = sum / BANDS;
     const bass = (bands[0] + bands[1]) / 2;
     slowBass += (bass - slowBass) * Math.min(1, dt * 2);
-    kick = Math.max(kick * Math.exp(-dt * 7), Math.min(1, Math.max(0, bass - slowBass) * 5));
+    const onset = swelling ? 0 : Math.min(1, Math.max(0, bass - slowBass) * 5);
+    kick = Math.max(kick * Math.exp(-dt * 7), onset);
     return { level, kick, bands };
   }
 
