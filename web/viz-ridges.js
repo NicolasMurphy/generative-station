@@ -399,7 +399,12 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
 
       const yaw = Math.sin(time * 0.07) * 0.14 + Math.max(-0.55, Math.min(0.55, ptr.orbitYaw * 0.45));
       const pitch = 0.46 + Math.sin(time * 0.05) * 0.05 + Math.max(-0.22, Math.min(0.32, ptr.orbitPitch * 0.35));
-      const camDist = aspect < 1 ? 5.6 : 4.75;
+      // The range is 5.1 across at its front. In an upright or square window
+      // the view was narrower than that where the front stands, and the ridges
+      // ran off both sides. The camera stands back until it takes in the whole
+      // width with some room to spare. Wide windows already do, and are as before.
+      const across = Math.tan(fovy / 2) * aspect; // half the view's width, one unit away
+      const camDist = Math.max(4.75, (2.55 * 1.15) / across - 0.38);
       const eye = [
         Math.sin(yaw) * camDist * Math.cos(pitch),
         0.35 + Math.sin(pitch) * camDist,
