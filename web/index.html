@@ -107,9 +107,14 @@
     flex-wrap: wrap;
     column-gap: 1.1em;
     max-width: calc(100vw - 3rem);
+    max-height: 40vh;
+    overflow-y: auto;
     line-height: 1.5;
     /* no double-tap zoom */
     touch-action: manipulation;
+  }
+  @media (max-width: 374px) {
+    #visual-list { max-width: calc(100vw - 2rem); }
   }
   #visual-list[hidden] { display: none; }
   #status #visual-list button { padding: 0.45em 0; }
@@ -219,6 +224,11 @@
 <canvas id="viz-pool" class="viz"></canvas>
 <canvas id="viz-magnet" class="viz"></canvas>
 <canvas id="viz-crystal" class="viz"></canvas>
+<canvas id="viz-harmonograph" class="viz"></canvas>
+<canvas id="viz-orbitals" class="viz"></canvas>
+<canvas id="viz-chromatograph" class="viz"></canvas>
+<canvas id="viz-thinfilm" class="viz"></canvas>
+<canvas id="viz-ridges" class="viz"></canvas>
 <audio controls preload="none" src="/stream"></audio>
 <p id="compound">awaiting compound</p>
 <div id="status">
@@ -249,6 +259,8 @@
 <script>
   // First commit. "This run" resets whenever the stream restarts.
   const ON_AIR_SINCE = Date.UTC(2026, 4, 20);
+  const root = document.documentElement;
+  let idleTimer = null;
   let clockOffset = null;    // the server's clock minus this device's, in ms
   let streamStarted = null;  // ms since the epoch, from the server
 
@@ -275,8 +287,8 @@
   })();
 
   function showVisits(count) {
-    if (typeof count !== 'number') return;
-    byId('visits').innerHTML = String(count).padStart(6, '0')
+    if (typeof count !== 'number' || !Number.isFinite(count)) return;
+    byId('visits').innerHTML = String(Math.max(0, Math.floor(count))).padStart(6, '0')
       .split('').map((d) => '<span>' + d + '</span>').join('');
     byId('visits-line').hidden = false;
   }
@@ -345,8 +357,9 @@
   let announced = null;
   function announce(c) {
     if (!('mediaSession' in navigator) || typeof MediaMetadata !== 'function') return;
+    const freqs = c && Array.isArray(c.frequencies) ? c.frequencies : [];
     const key = c
-      ? [c.name, c.accession, c.n_peaks, c.frequencies && c.frequencies[0]].join('|')
+      ? [c.name, c.accession, c.algorithm, c.n_peaks, freqs[0], freqs[freqs.length - 1]].join('|')
       : '';
     if (key === announced) return;
     announced = key;
@@ -417,65 +430,66 @@
   // if the listener was playing.
   const player = document.querySelector('audio');
   let listening = false;
+  let starting = false; // play was pressed and nothing has been heard yet
   let retryTimer = null;
   let pausedAt = null; // when the listener paused
   let joinedAt = 0;    // when the page last reconnected
+  function reloadAndPlay(onReject) {
+    joinedAt = Date.now();
+    player.load();
+    player.play().catch(onReject);
+  }
+  player.addEventListener('play', () => {
+    if (!listening) starting = true;
+  });
   player.addEventListener('playing', () => {
     listening = true;
+    starting = false;
     pausedAt = null;
   });
   player.addEventListener('pause', () => {
-    // Ending or erroring also fires pause; only count a real user pause.
-    if (player.ended || player.error) return;
+    // Ending, erroring, and programmatic load() also fire pause; ignore those.
+    // load() queues its pause task asynchronously after play() clears player.paused.
+    if (!player.paused || player.ended || player.error) return;
     if (player.readyState > 2) {
       listening = false;
+      starting = false;
       pausedAt = Date.now();
+      clearTimeout(retryTimer);
+      retryTimer = null;
       return;
     }
     // While the player waits for the stream, a pause may be the browser's
-    // own. It is the listener's if they have just pressed something. Taken
-    // for the browser's, a stream that then failed was tried again until it
-    // played, with the player paused. The next play joins afresh, however
-    // soon it comes: what was being waited for may never arrive.
+    // own. It is the listener's if they have just pressed something, or if
+    // they gave up while starting before any audio arrived.
     const pressed = navigator.userActivation && navigator.userActivation.isActive;
-    if (!pressed || !player.paused) return;
+    if (!pressed && !starting) return;
     listening = false;
+    starting = false;
+    clearTimeout(retryTimer);
+    retryTimer = null;
     pausedAt = joinedAt = 0;
   });
   function reconnect() {
     if (!listening || retryTimer) return;
     retryTimer = setTimeout(() => {
       retryTimer = null;
-      joinedAt = Date.now();
-      player.load();
-      player.play().catch(reconnect);
+      if (!listening) return;
+      reloadAndPlay((e) => {
+        if (e && e.name === 'NotAllowedError') {
+          listening = false;
+          starting = false;
+        } else if (!e || e.name !== 'AbortError') {
+          reconnect();
+        }
+      });
     }, 3000);
   }
   player.addEventListener('ended', reconnect);
-  player.addEventListener('error', reconnect);
-
-  // Play pressed while the stream is down (the station restarting, a network
-  // blip): the browser gives up and its player stays dead, even to another
-  // press of play, until the page is reloaded. Keep trying instead, as for a
-  // listener who was cut off.
-  let starting = false; // play was pressed and nothing has been heard yet
-  player.addEventListener('play', () => {
-    if (!listening) starting = true;
-  });
-  player.addEventListener('playing', () => {
-    starting = false;
-  });
   player.addEventListener('error', () => {
-    if (!starting) return;
-    listening = true;
+    // Play pressed while the stream is down: keep trying as for a cut-off listener.
+    if (starting) listening = true;
     reconnect();
-  });
-  player.addEventListener('pause', () => {
-    // Pausing before any sound is giving up. An error fires pause too, and so
-    // may load(); neither is the listener.
-    if (!starting || !player.paused || player.error) return;
-    starting = false;
-    listening = false;
   });
 
   // Play should mean live. After a pause longer than STALE_AFTER, reconnect
@@ -489,14 +503,16 @@
     // load() fires its own play event; don't loop.
     if (Date.now() - Math.max(pausedAt, joinedAt) < STALE_AFTER) return;
     listening = true; // so that a connection that fails is tried again
-    joinedAt = Date.now();
-    player.load();
-    player.play().catch((e) => {
+    reloadAndPlay((e) => {
       // Autoplay blocked: stop rejoining, leave it to the user.
-      if (!e || e.name !== 'NotAllowedError') return;
-      mayRejoin = false;
-      listening = false;
-      pausedAt = null;
+      if (e && e.name === 'NotAllowedError') {
+        mayRejoin = false;
+        listening = false;
+        starting = false;
+        pausedAt = null;
+      } else if (!e || e.name !== 'AbortError') {
+        reconnect();
+      }
     });
   });
 
@@ -529,13 +545,15 @@
     movedAt = now;
     stuckFor = 0;
     patience = Math.min(2 * patience, STUCK_LONGEST);
-    joinedAt = now;
-    player.load();
-    player.play().catch((e) => {
+    reloadAndPlay((e) => {
       // Autoplay blocked: leave it to the user. AbortError: something else
       // interrupted it, leave it alone.
-      if (e && e.name === 'NotAllowedError') listening = false;
-      else if (!e || e.name !== 'AbortError') reconnect();
+      if (e && e.name === 'NotAllowedError') {
+        listening = false;
+        starting = false;
+      } else if (!e || e.name !== 'AbortError') {
+        reconnect();
+      }
     });
   }, 1000);
 
@@ -628,6 +646,7 @@
     // Make sure no pending or later reconnect brings the sound back.
     if (listening || !player.paused) pausedAt = Date.now();
     listening = false;
+    starting = false;
     clearTimeout(retryTimer);
     retryTimer = null;
     if (!player.paused) player.pause();
@@ -665,7 +684,7 @@
     byId('about-figure').hidden = !peaks.length;
     byId('about-none').hidden = peaks.length > 0;
     const told = peaks.length
-      ? [c.name, c.accession, c.n_peaks, c.frequencies[0], canvas.clientWidth, canvas.clientHeight].join('|')
+      ? [c.name, c.accession, c.algorithm, c.n_peaks, c.frequencies[0], c.frequencies[c.frequencies.length - 1], canvas.clientWidth, canvas.clientHeight].join('|')
       : '';
     if (told === aboutTold) return;
     aboutTold = told;
@@ -737,7 +756,6 @@
 
   // Watching: fullscreen (button or "f"). iPhone has no fullscreen API, so
   // there the button just hides the UI.
-  const root = document.documentElement;
   const canFullscreen = Boolean(document.fullscreenEnabled && root.requestFullscreen);
   const watchSwitch = byId('watch-switch');
   let wordsHidden = false; // iPhone's stand-in for fullscreen
@@ -770,7 +788,6 @@
 
   // Idle fade while watching; any input brings the UI back.
   const IDLE_AFTER = 4000;
-  let idleTimer = null;
   function settle() {
     clearTimeout(idleTimer);
     idleTimer = null;
@@ -837,9 +854,16 @@
     pool: { canvas: document.getElementById('viz-pool'), module: '/viz-pool.js' },
     magnet: { canvas: document.getElementById('viz-magnet'), module: '/viz-magnet.js' },
     crystal: { canvas: document.getElementById('viz-crystal'), module: '/viz-crystal.js' },
+    harmonograph: { canvas: document.getElementById('viz-harmonograph'), module: '/viz-harmonograph.js' },
+    orbitals: { canvas: document.getElementById('viz-orbitals'), module: '/viz-orbitals.js' },
+    chromatograph: { canvas: document.getElementById('viz-chromatograph'), module: '/viz-chromatograph.js' },
+    'thin-film': { canvas: document.getElementById('viz-thinfilm'), module: '/viz-thinfilm.js' },
+    ridges: { canvas: document.getElementById('viz-ridges'), module: '/viz-ridges.js' },
     rings: { canvas: document.getElementById('viz'), module: '/viz-rings.js' },
   };
-  const order = (navigator.gpu ? ['bloom', 'sand', 'reaction', 'pool', 'magnet', 'crystal'] : []).concat(['rings']);
+  const order = (navigator.gpu
+    ? ['bloom', 'sand', 'reaction', 'pool', 'magnet', 'crystal', 'harmonograph', 'orbitals', 'chromatograph', 'thin-film', 'ridges']
+    : []).concat(['rings']);
   let started = false; // audio graph created (needs a user gesture)
   let analyser = null;
   let current = null;
@@ -879,13 +903,18 @@
   function remembered() {
     try { return localStorage.getItem('gs-visual'); } catch (e) { return null; }
   }
-  // Last visual used in this browser, or the first.
-  const first = order.includes(remembered()) ? remembered() : order[0];
+  // Query parameter ?visual=<name>, else last visual used in this browser, else the first.
+  const askedVisual = new URLSearchParams(location.search).get('visual');
+  const first = order.includes(askedVisual)
+    ? askedVisual
+    : (order.includes(remembered()) ? remembered() : order[0]);
 
   async function show(name) {
     if (switching) return;
     switching = true;
     heading = name;
+    let lostEarly = null;
+    let handleLost = null;
     try {
       if (handle) {
         handle.stop();
@@ -906,11 +935,11 @@
       // until the visual has started, and is then a device lost straight
       // after starting.
       let ready = false;
-      let lostEarly = null;
       const lost = (info) => {
         console.warn('the "' + name + '" visual lost its GPU device:', info && info.message);
-        if (handle) handle.stop();
+        const old = handle;
         handle = null;
+        if (old) old.stop();
         nowShowing(null);
         visual.canvas.style.opacity = '0';
         // Lost straight after starting, it would only be lost again.
@@ -930,6 +959,7 @@
         document.addEventListener('visibilitychange', again);
         again();
       };
+      handleLost = lost;
       handle = await start(visual.canvas, ears, {
         getCompound: () => (window.stationStats && window.stationStats.compound) || null,
         onLost: (info) => {
@@ -940,7 +970,9 @@
       ready = true;
       if (lostEarly) {
         // Once this function is done, so that "rings" can be started.
-        queueMicrotask(() => lost(lostEarly));
+        const info = lostEarly;
+        lostEarly = null;
+        queueMicrotask(() => lost(info));
         return;
       }
       nowShowing(name);
@@ -949,18 +981,42 @@
         if (current === name) visual.canvas.style.opacity = '1';
       });
     } catch (e) {
+      // If the GPU device was lost during startup, defer to the lost handler
+      // so we fall back straight to "rings" without dropping visuals from order.
+      if (lostEarly && handleLost) {
+        const info = lostEarly;
+        const onEarlyLost = handleLost;
+        lostEarly = null;
+        queueMicrotask(() => onEarlyLost(info));
+        return;
+      }
       console.warn('the "' + name + '" visual could not start:', e);
       nowShowing(null);
-      // Drop it from the rotation.
-      if (name !== 'rings' && order.includes(name)) order.splice(order.indexOf(name), 1);
+      // If WebGPU itself is unavailable, drop all WebGPU visuals at once rather
+      // than attempting each module sequentially.
+      const msg = (e && e.message) || '';
+      if (name !== 'rings' && /WebGPU is not available|no WebGPU adapter|no WebGPU canvas context/.test(msg)) {
+        order.splice(0, order.length, 'rings');
+      } else if (name !== 'rings' && order.includes(name)) {
+        order.splice(order.indexOf(name), 1);
+      }
+      const remaining = drawn();
+      if (!remaining.length) {
+        visualPart.hidden = true;
+        setList(false);
+        setTour(false, false);
+      }
       switching = false;
-      // Awaited, so that the "finally" below runs once "rings" has started
-      // and not while it is still loading. It said nothing was loading, and
-      // play pressed in that moment started "rings" a second time on the same
-      // canvas: the two drew over each other, and one was never stopped.
-      if (name !== 'rings') return await show('rings');
+      heading = null;
+      // Awaited, so that the "finally" below runs once the fallback has started
+      // and not while it is still loading.
+      if (name !== 'rings') {
+        const fallback = remaining[0] || (analyser ? 'rings' : null);
+        if (fallback) return await show(fallback);
+      }
     } finally {
       switching = false;
+      heading = null;
     }
   }
 
@@ -1115,34 +1171,36 @@
     ]).then(() => { if (!current && order.includes(first)) show(first); });
   }
 
+  let audioCtx = null;
+  async function resumeAudio() {
+    if (audioCtx && audioCtx.state !== 'running' && audioCtx.state !== 'closed') {
+      try { await audioCtx.resume(); } catch (e) {}
+    }
+  }
+  audio.addEventListener('playing', resumeAudio);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && !audio.paused) resumeAudio();
+  });
   audio.addEventListener('play', async () => {
-    if (started) return;
-    started = true;
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    const audioCtx = new AudioCtx();
-    if (audioCtx.state === 'suspended') await audioCtx.resume();
-    const source = audioCtx.createMediaElementSource(audio);
-    analyser = audioCtx.createAnalyser();
-    analyser.fftSize = 2 * BINS;
-    analyser.smoothingTimeConstant = 0.7;
-    source.connect(analyser);
-    analyser.connect(audioCtx.destination);
-
-    // From here on the sound reaches the speakers through the audio context,
-    // and a context can be stopped from outside: Safari on an iPhone leaves
-    // it "interrupted" after a call or a spell in the background. Nothing
-    // ever started it again. With the context stopped the player says it is
-    // playing and nothing is heard, and neither pause and play nor waiting
-    // brings the sound back, only loading the page again. So it is started
-    // again when play is pressed, and when the page is come back to with the
-    // player playing.
-    const wake = () => {
-      if (audioCtx.state !== 'running' && audioCtx.state !== 'closed') audioCtx.resume().catch(() => {});
-    };
-    audio.addEventListener('play', wake);
-    document.addEventListener('visibilitychange', () => {
-      if (!document.hidden && !audio.paused) wake();
-    });
+    if (!started) {
+      started = true;
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        audioCtx = new AudioCtx();
+        const source = audioCtx.createMediaElementSource(audio);
+        analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 2 * BINS;
+        analyser.smoothingTimeConstant = 0.7;
+        source.connect(analyser);
+        analyser.connect(audioCtx.destination);
+      } catch (e) {
+        audioCtx = null;
+      }
+    }
+    // Mobile browsers can suspend or interrupt AudioContext while paused or
+    // backgrounded; resume on every play/playing so audio never goes silent.
+    await resumeAudio();
+    await gpuChecked;
 
     if (!current) await show(order.includes(first) ? first : 'rings');
     tellList(); // "rings" is now available

@@ -55,7 +55,7 @@ Shows the current compound, uptime, listener count and a visit counter.
 
 ### Visuals
 
-The WebGPU visuals draw from the compound's peaks before anything plays, and react to the audio once it does. Peaks are coloured warm (low) to blue (high).
+The WebGPU visuals draw from the compound's peaks before anything plays, and react to the audio once it does. Peaks are coloured warm (low) to blue (high). Touching or dragging on empty background gently perturbs each visual (stirring ripples, scattering sand, nudging camera orbits, deflecting pendulums or fields).
 
 - **bloom**: each peak is a ring of GPU particles.
 - **sand**: Chladni figures, one plate mode per peak.
@@ -63,6 +63,11 @@ The WebGPU visuals draw from the compound's peaks before anything plays, and rea
 - **pool**: caustics from one ripple per peak.
 - **magnet**: a magnetic-sector mass spectrometer, one ion beam per peak.
 - **crystal**: raymarched procedural crystal (kaleidoscopic IFS) shaped by the spectrum.
+- **harmonograph**: a damped multi-pendulum ink plotter driven by the strongest peak ratios.
+- **orbitals**: volumetric raymarched quantum electron clouds blended from spherical harmonics.
+- **chromatograph**: capillary separation plumes diffusing up a porous silica plate.
+- **thin-film**: iridescent soap-film optical interference from capillary waves and Marangoni swirl.
+- **ridges**: 3D spectral topographic waterfall receding into depth.
 - **rings** (WebGL, three.js): spectrum bars from the audio. The fallback for browsers without WebGPU.
 
 ---
