@@ -121,8 +121,15 @@ fn stepPlate(@builtin(global_invocation_id) id: vec3u) {
     + cos(uv.y * 23.0 + uv.x * 13.0 - t * 0.9) * 0.15;
   let curlY = cos(uv.x * 9.5 + uv.y * 4.5 - t * 0.45) * 0.14;
 
+  // The drift is counted in cells, and a plate held upright is far fewer
+  // cells across than a wide one, so the same drift carried every plume
+  // most of the way over it: the lanes ran together into slanting bands
+  // and the highest peaks could hardly be made out. On a plate narrower than
+  // 16:10 the drift is cut down in step, so a plume sways by the same share
+  // of the width at any shape. Wide plates drift as before.
+  let narrow = min(1.0, u.grid.x / u.grid.y / 1.6);
   var vel = vec2f(
-    curlX * (3.2 + 2.0 * u.flow),
+    curlX * (3.2 + 2.0 * u.flow) * narrow,
     (u.flow * (1.0 + 2.6 * u.flush) * rfCurve * (0.85 + grain) + curlY * 4.0) * (0.85 + 0.55 * u.kick)
   );
 
