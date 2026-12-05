@@ -38,6 +38,7 @@ struct Uniforms {
 struct Segment {
   a: vec2f,
   b: vec2f,
+  back: vec2f,      // where the segment before this one began (a, if there is none)
   hue: f32,
   alpha: f32,
   widthScale: f32,
@@ -62,15 +63,48 @@ fn fadeFragment() -> @location(0) vec4f {
   return vec4f(0.0, 0.0, 0.0, u.fade);
 }
 
-// ---- anti-aliased ink capsule segments --------------------------------------
+// ---- ink segments -----------------------------------------------------------
+//
+// Each segment used to be a capsule, a stroke with a round cap at both ends,
+// and the ink plate adds up whatever is drawn on it. Where one segment met
+// the next, the two caps lay on top of each other and the ink there was laid
+// twice: every line was a string of beads, one at each joint, and read as
+// dotted. Now every point of the line is inked by one segment only. A segment
+// ends square at its far point, and begins where the one before it ended: on
+// the outside of a turn that leaves a wedge between the two, which it fills
+// with a round joint. The ink the caps laid is still laid ("pooled"), spread
+// along the segment: a slow stroke is as heavy as it was, and the line as
+// bright.
+//
+// Where one segment ends and the next begins is one line across the joint,
+// and both work it out from the same two points in the same way (toPixels,
+// heading), then ask on which side of it the pixel lies. Left to the edge of
+// the drawn quad on one side and to arithmetic on the other, the two would
+// disagree by a hair, and here and there a pixel would be inked twice or not
+// at all.
 
 struct StrokeOut {
   @builtin(position) pos: vec4f,
-  @location(0) local: vec2f,
-  @location(1) segLen: f32,
-  @location(2) radius: f32,
-  @location(3) colour: vec3f,
+  @location(0) @interpolate(flat) a: vec2f,       // the segment's two points, in pixels
+  @location(1) @interpolate(flat) b: vec2f,
+  @location(2) @interpolate(flat) dir: vec2f,     // its direction
+  @location(3) @interpolate(flat) before: vec2f,  // the direction of the segment before it, if any
+  @location(4) @interpolate(flat) radius: f32,
+  @location(5) @interpolate(flat) colour: vec3f,
 };
+
+// Drawing coordinates to the pixel coordinates a fragment is given.
+fn toPixels(p: vec2f) -> vec2f {
+  let clip = p * u.scale;
+  return vec2f((clip.x + 1.0) / u.pixel.x, (1.0 - clip.y) / u.pixel.y);
+}
+
+// Which way a segment runs. One with no length runs no way: (0, 0).
+fn heading(fromPx: vec2f, toPx: vec2f) -> vec2f {
+  let delta = toPx - fromPx;
+  let far = length(delta);
+  return select(vec2f(0.0), delta / max(far, 0.0001), far > 0.0001);
+}
 
 @vertex
 fn strokeVertex(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> StrokeOut {
@@ -80,32 +114,46 @@ fn strokeVertex(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32
   );
   let c = corners[vi];
   let seg = segments[ii];
-  let aClip = seg.a * u.scale;
-  let bClip = seg.b * u.scale;
-  let deltaPx = (bClip - aClip) / u.pixel;
-  let segLen = length(deltaPx);
-  let dir = select(vec2f(1.0, 0.0), deltaPx / max(segLen, 0.0001), segLen > 0.0001);
+  let a = toPixels(seg.a);
+  let b = toPixels(seg.b);
+  let segLen = length(b - a);
+  let dir = heading(a, b);
   let perp = vec2f(-dir.y, dir.x);
+  let before = heading(toPixels(seg.back), a);
   let radius = max(1.2, u.widthPx * seg.widthScale);
   let pad = radius + 1.6;
 
-  let along = select(-pad, segLen + pad, c.x > 0.5);
-  let across = c.y * pad;
-  let posClip = aClip + (dir * along + perp * across) * u.pixel;
+  // A quad with room to spare around the ink; the fragments cut it to size.
+  // A segment with no length has no direction, and its quad no area.
+  let at = a + dir * select(-pad, segLen + 1.0, c.x > 0.5) + perp * (c.y * pad);
+  let pooled = 1.0 + 1.4 * radius / max(segLen, 1.0);
 
   var out: StrokeOut;
-  out.pos = vec4f(posClip, 0.0, 1.0);
-  out.local = vec2f(along, across);
-  out.segLen = segLen;
+  out.pos = vec4f(at.x * u.pixel.x - 1.0, 1.0 - at.y * u.pixel.y, 0.0, 1.0);
+  out.a = a;
+  out.b = b;
+  out.dir = dir;
+  out.before = before;
   out.radius = radius;
-  out.colour = mix(palette(seg.hue), vec3f(1.0), 0.12) * seg.alpha * u.glow;
+  out.colour = mix(palette(seg.hue), vec3f(1.0), 0.12) * seg.alpha * u.glow * pooled;
   return out;
 }
 
 @fragment
 fn strokeFragment(in: StrokeOut) -> @location(0) vec4f {
-  let clampedX = clamp(in.local.x, 0.0, in.segLen);
-  let d = length(vec2f(in.local.x - clampedX, in.local.y));
+  let p = in.pos.xy;
+  // Short of the end of the segment before: that one's to ink. With no
+  // segment before it (0, 0), a stroke begins round.
+  if (dot(in.before, in.before) > 0.0 && dot(p - in.a, in.before) <= 0.0) {
+    discard;
+  }
+  // Past this one's end: the next one's.
+  if (dot(p - in.b, in.dir) > 0.0) {
+    discard;
+  }
+  let rel = p - in.a;
+  let across = abs(dot(rel, vec2f(-in.dir.y, in.dir.x)));
+  let d = select(length(rel), across, dot(rel, in.dir) >= 0.0);
   let core = exp(-(d * d) / max(0.4, in.radius * in.radius * 0.45));
   let halo = 0.28 * exp(-d / max(0.9, in.radius * 1.4));
   let ink = (core + halo) * (1.0 - smoothstep(in.radius + 0.5, in.radius + 1.6, d));
@@ -239,7 +287,8 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
     size: uniformData.byteLength,
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
   });
-  const segmentData = new Float32Array(MAX_SEGMENTS * 8);
+  const SEGMENT_FLOATS = 10; // the Segment struct in the shader
+  const segmentData = new Float32Array(MAX_SEGMENTS * SEGMENT_FLOATS);
   const segmentBuffer = device.createBuffer({
     size: segmentData.byteLength,
     usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
@@ -310,6 +359,7 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
   let needsPretrace = true;
   let fadeBoost = 0;
   let prevPt = null;
+  let backPt = null; // the point before prevPt: where the last segment began
   let nibHue = 0.5;
 
   const stopWatching = watchCompound(getCompound, (compound, initial) => {
@@ -472,6 +522,7 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
 
       if (!prevPt) {
         prevPt = evalPendulum(simTime, cycleAge, energies, pulseKick, nudgeX, nudgeY);
+        backPt = prevPt; // a new stroke: no segment before its first
       }
 
       for (let i = 0; i < steps; i++) {
@@ -484,13 +535,15 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
         const widthScale = 0.95 + 0.45 * pulseKick + 0.25 * level;
         segmentData.set([
           prevPt.x, prevPt.y, cur.x, cur.y,
+          backPt.x, backPt.y,
           cur.hue, Math.min(0.55, inkWeight), widthScale, 0,
-        ], segCount * 8);
+        ], segCount * SEGMENT_FLOATS);
         segCount++;
+        backPt = prevPt;
         prevPt = cur;
         nibHue = cur.hue;
       }
-      device.queue.writeBuffer(segmentBuffer, 0, segmentData.subarray(0, segCount * 8));
+      device.queue.writeBuffer(segmentBuffer, 0, segmentData.subarray(0, segCount * SEGMENT_FLOATS));
 
       const side = 0.84 * Math.min(width, height);
       const scaleX = side / width;
