@@ -20,6 +20,20 @@ const CYCLE_SECONDS = 56;
 // Classic harmonograph intervals: snapping peak ratios gently near small
 // integer ratios produces intricate woven envelopes rather than chaotic loops.
 const HARMONIC_RATIOS = [1.0, 1.25, 4 / 3, 1.5, 5 / 3, 2.0, 2.5, 3.0, 4.0];
+// How far the pen can go from the middle of the plate. The pendulums swing
+// SWING either way across and SWING up and down, and the sound makes that up
+// to LOUDEST times as much: a square. The whole drawing turns slowly, so
+// sooner or later a corner of that square points straight at the nearest
+// edge of the screen.
+//
+// The plate was sized for the square standing upright and silent: its side
+// 0.84 of the way to the edge, where a corner with the sound in it is half as
+// far out again. Loops ran off the sides of a phone, and off the top and
+// bottom of a wide window, and were cut flat there. The plate is now sized
+// by REACH: the farthest the pen can go is the edge of the screen.
+const SWING = 0.90;
+const LOUDEST = 1.22; // the most evalPendulum adds: 0.14 for the band, 0.08 for a kick
+const REACH = SWING * LOUDEST * Math.SQRT2;
 
 const SHADER = /* wgsl */ `
 struct Uniforms {
@@ -268,10 +282,10 @@ function describePendulums(compound) {
 
   const normX = pendulums[0].amp + pendulums[2].amp;
   const normY = pendulums[1].amp + pendulums[3].amp;
-  pendulums[0].amp = (pendulums[0].amp / normX) * 0.90;
-  pendulums[2].amp = (pendulums[2].amp / normX) * 0.90;
-  pendulums[1].amp = (pendulums[1].amp / normY) * 0.90;
-  pendulums[3].amp = (pendulums[3].amp / normY) * 0.90;
+  pendulums[0].amp = (pendulums[0].amp / normX) * SWING;
+  pendulums[2].amp = (pendulums[2].amp / normX) * SWING;
+  pendulums[1].amp = (pendulums[1].amp / normY) * SWING;
+  pendulums[3].amp = (pendulums[3].amp / normY) * SWING;
 
   const rotSpeed = (Math.sin(seed * 1.9) >= 0 ? 1 : -1) * (0.018 + 0.02 * Math.min(1, peaks.length / 20));
   const hueOffset = Math.abs(Math.sin(seed * 0.73));
@@ -545,7 +559,7 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
       }
       device.queue.writeBuffer(segmentBuffer, 0, segmentData.subarray(0, segCount * SEGMENT_FLOATS));
 
-      const side = 0.84 * Math.min(width, height);
+      const side = Math.min(width, height) / REACH;
       const scaleX = side / width;
       const scaleY = side / height;
       const fadeRate = 0.042 + 0.85 * fadeBoost;
