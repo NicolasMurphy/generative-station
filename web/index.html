@@ -570,7 +570,14 @@
   //
   // With Caps Lock on a letter arrives as a capital, and none of the letter
   // keys did anything. A letter is the same key in either case.
+  //
+  // With the about box open the controls are hidden behind it, and "s", "t"
+  // and "v" went on working all the same: a sleep timer was set, or the tour
+  // started, with nothing on the screen to say so, and the sound stopped a
+  // quarter of an hour later for no reason anyone had seen. While the box is
+  // open those three do nothing. "a" still closes it and "f" can be seen.
   const letter = (e) => (typeof e.key === 'string' ? e.key.toLowerCase() : '');
+  const reading = () => Boolean(document.querySelector('dialog[open]'));
   let tabbedAt = -Infinity;
   let playerByKeys = false;
   window.addEventListener('keydown', (e) => {
@@ -668,7 +675,7 @@
   player.addEventListener('timeupdate', tickSleep);
   sleepSwitch.addEventListener('click', stepSleep);
   window.addEventListener('keydown', (e) => {
-    if (letter(e) === 's' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) stepSleep();
+    if (letter(e) === 's' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && !reading()) stepSleep();
   });
 
   // About dialog (button or "a"). Shows the current compound's spectrum and
@@ -1214,8 +1221,10 @@
     if (e.repeat || e.ctrlKey || e.metaKey || e.altKey || visualPart.hidden) return;
     // Capitals too: Caps Lock may be on.
     const key = typeof e.key === 'string' ? e.key.toLowerCase() : '';
-    if (key === 'v') switchVisual();
-    if (key === 't') setTour(!touring, true);
+    // Not behind the about box, where neither could be seen to happen.
+    const covered = Boolean(document.querySelector('dialog[open]'));
+    if (key === 'v' && !covered) switchVisual();
+    if (key === 't' && !covered) setTour(!touring, true);
     if (e.key === 'Escape') setList(false);
   });
 </script>
