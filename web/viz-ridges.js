@@ -89,12 +89,35 @@ fn skirtFragment(in: SkirtOut) -> @location(0) vec4f {
 }
 
 // ---- glowing ridge crest ribbons (depth-tested against the skirts) ----------
+//
+// A crest is drawn as a ribbon of short pieces, one from each column to the
+// next. Each piece used to be a rectangle of its own, square to its own
+// direction, so where the crest bent two pieces lay over each other on the
+// inside of the bend and left a wedge of nothing on the outside. The light
+// adds up, so the one was a pixel lit twice and the other a pixel not lit at
+// all: the ridges were peppered with white and black specks, most of all
+// along the tops of the peaks and the bottoms of the valleys, where a crest
+// turns the most.
+//
+// The pieces now meet in a mitre. The corners at a column are set out along
+// the line that halves the bend there, and the piece before and the piece
+// after work them out from the same three points in the same way, so they
+// share that edge exactly: no pixel is lit twice, none is left out. Where a
+// crest all but doubles back, at the point of a needle of a peak or the foot
+// of a cleft, a mitre would pinch the ribbon to nothing, so there the pieces
+// still end square.
 
 struct CrestOut {
   @builtin(position) pos: vec4f,
   @location(0) across: f32, // -1 .. 1 across the ribbon width
   @location(1) colour: vec3f,
 };
+
+// Where a column of a row's crest falls on the screen, in pixels.
+fn crestPx(row: u32, col: u32) -> vec2f {
+  let p = u.viewProj * vec4f(worldPoint(row, col, sampleField(row, col).x), 1.0);
+  return p.xy / max(p.w, 0.0001) / u.pixel;
+}
 
 @vertex
 fn crestVertex(@builtin(vertex_index) vi: u32, @builtin(instance_index) row: u32) -> CrestOut {
@@ -104,21 +127,29 @@ fn crestVertex(@builtin(vertex_index) vi: u32, @builtin(instance_index) row: u32
   let isEnd = (corner == 1u) || (corner == 4u) || (corner == 5u);
   let side = select(-1.0, 1.0, (corner == 2u) || (corner == 3u) || (corner == 5u));
 
-  let s0 = sampleField(row, seg);
-  let s1 = sampleField(row, seg + 1u);
-  let p0 = u.viewProj * vec4f(worldPoint(row, seg, s0.x), 1.0);
-  let p1 = u.viewProj * vec4f(worldPoint(row, seg + 1u, s1.x), 1.0);
-
-  let ndc0 = p0.xy / max(p0.w, 0.0001);
-  let ndc1 = p1.xy / max(p1.w, 0.0001);
-  let dirPx = (ndc1 - ndc0) / u.pixel;
-  let lenPx = length(dirPx);
-  let tangent = select(vec2f(1.0, 0.0), dirPx / max(lenPx, 0.0001), lenPx > 0.0001);
-  let normal = vec2f(-tangent.y, tangent.x);
-
-  let base = select(p0, p1, isEnd);
-  let s = select(s0, s1, isEnd);
   let colIdx = select(seg, seg + 1u, isEnd);
+  let s = sampleField(row, colIdx);
+  let base = u.viewProj * vec4f(worldPoint(row, colIdx, s.x), 1.0);
+
+  // The crest's direction into this column and out of it. The first column
+  // has nothing before it and the last nothing after: each has the one.
+  let here = base.xy / max(base.w, 0.0001) / u.pixel;
+  let dirIn = here - crestPx(row, max(colIdx, 1u) - 1u);
+  let dirOut = crestPx(row, min(colIdx + 1u, ${COLS - 1}u)) - here;
+  let lenIn = length(dirIn);
+  let lenOut = length(dirOut);
+  let out1 = select(vec2f(1.0, 0.0), dirOut / max(lenOut, 0.0001), lenOut > 0.0001);
+  let tIn = select(out1, dirIn / max(lenIn, 0.0001), lenIn > 0.0001);
+  let tOut = select(tIn, out1, lenOut > 0.0001);
+  let both = tIn + tOut;
+  let halved = both / max(length(both), 0.0001);
+  let bend = dot(halved, tOut); // 1 where the crest runs straight on, 0 where it doubles back
+  let own = select(tOut, tIn, isEnd);
+  let square = vec2f(-own.y, own.x);
+  // Longer along the mitre, so the ribbon is as wide as it was across itself.
+  let mitred = vec2f(-halved.y, halved.x) / max(bend, 0.5);
+  let normal = mix(square, mitred, smoothstep(0.34, 0.5, bend));
+
   let hue = f32(colIdx) / f32(${COLS - 1}u);
   let ageNorm = (f32(row) + u.rowFrac) / f32(${ROWS}u);
   let fog = (1.0 - smoothstep(0.35, 0.98, ageNorm)) * smoothstep(0.0, 0.02, ageNorm);
