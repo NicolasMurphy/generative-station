@@ -16,6 +16,10 @@ import {
 } from '/viz-common.js';
 
 const MAX_WAVES = 20;
+// A compound's waves, and beside them the waves of the one before while
+// they die away.
+const WAVE_SLOTS = 2 * MAX_WAVES;
+const CHANGE_SECONDS = 4; // for one compound's waves to give way to the next
 const MAX_RINGS = 6; // expanding kick / pointer capillary rings
 
 const SHADER = /* wgsl */ `
@@ -45,7 +49,7 @@ struct Uniforms {
   waveCount: f32,
   touch: vec4f,       // xy: pointer in aspect coords, z: strength, w: velocity scale
   bands: array<vec4f, 2>,
-  waves: array<Wave, ${MAX_WAVES}>,
+  waves: array<Wave, ${WAVE_SLOTS}>,
   rings: array<Ring, ${MAX_RINGS}>,
 };
 
@@ -245,8 +249,8 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
   const gpu = await initWebGPU(canvas, { onLost });
   const { device, context, format } = gpu;
 
-  // 8 (header) + 4 (touch) + 8 (bands) + 8*20 (waves) + 4*6 (rings) = 204 floats
-  const uniformData = new Float32Array(20 + 8 * MAX_WAVES + 4 * MAX_RINGS);
+  // 8 (header) + 4 (touch) + 8 (bands) + 8*40 (waves) + 4*6 (rings) = 364 floats
+  const uniformData = new Float32Array(20 + 8 * WAVE_SLOTS + 4 * MAX_RINGS);
   const uniformBuffer = device.createBuffer({
     size: uniformData.byteLength,
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
@@ -279,6 +283,28 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
   let height = 0;
   const rings = [];
 
+  // The waves on the film. A new compound's waves used to take the old one's
+  // place between two frames, and the whole screen cut from one pattern to
+  // another every few minutes. The old waves now die away as the new ones
+  // rise, and the film flows from one pattern into the next. The two go by
+  // sine and cosine, so the film is as rough halfway as at either end.
+  let live = [];
+  function takeUp(film, atOnce) {
+    // Waves that were on their way in but never drawn (the tab was hidden)
+    // have nothing to fade from.
+    const leaving = atOnce ? [] : live.filter((w) => w.gain > 0);
+    leaving.forEach((w) => {
+      w.from = w.gain;
+      w.rising = false;
+      w.age = 0;
+    });
+    live = leaving.concat(film.waves.map((w) => ({
+      ...w, gain: atOnce ? 1 : 0, from: 0, rising: true, age: atOnce ? CHANGE_SECONDS : 0,
+    })));
+    // Only if compounds come seconds apart: the oldest go first.
+    if (live.length > WAVE_SLOTS) live.splice(0, live.length - WAVE_SLOTS);
+  }
+
   function spawnRing(ox, oy, amp, speed = 0.72) {
     if (rings.length >= MAX_RINGS) rings.shift();
     rings.push({ x: ox, y: oy, radius: 0.04, amp, speed });
@@ -287,6 +313,7 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
   const stopWatching = watchCompound(getCompound, (compound, initial) => {
     target = describeFilm(compound);
     activeFilm = target;
+    takeUp(target, initial);
     if (initial) {
       baseThickness = target.baseThickness;
       swirl = target.swirl;
@@ -355,7 +382,10 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
       const real = time - (last || time);
       const dt = Math.min(0.05, Math.max(0.001, real));
       last = time;
-      if (!fixedScale && real > 0 && !document.hidden) {
+      // Not while two compounds' waves are drawn at once: those few seconds
+      // cost more than the film does, and are not what the device is like.
+      const changing = live.length > target.waves.length;
+      if (!fixedScale && real > 0 && !document.hidden && !changing) {
         slowness += (Math.min(real, waited, 0.5) - slowness) * 0.1;
         waited = real;
         if (slowness > 0.045 && resScale > minScale) {
@@ -381,6 +411,16 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
       glow += ((activeFilm.idle ? 0.62 : 1.0) - glow) * Math.min(1, dt * 0.9);
       run += dt * (0.55 + 1.15 * level);
 
+      for (let i = live.length - 1; i >= 0; i--) {
+        const w = live[i];
+        if (w.age >= CHANGE_SECONDS) continue;
+        w.age = Math.min(CHANGE_SECONDS, w.age + dt);
+        const x = w.age / CHANGE_SECONDS;
+        const turn = x * x * (3 - 2 * x) * Math.PI / 2;
+        w.gain = w.rising ? Math.sin(turn) : w.from * Math.cos(turn);
+        if (!w.rising && w.age >= CHANGE_SECONDS) live.splice(i, 1);
+      }
+
       for (let i = rings.length - 1; i >= 0; i--) {
         rings[i].radius += rings[i].speed * dt;
         rings[i].amp *= Math.exp(-dt * 1.15);
@@ -392,24 +432,24 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
 
       uniformData.set([
         width, height, run, baseThickness,
-        swirl, glow, level, activeFilm.waves.length,
+        swirl, glow, level, live.length,
         tx, ty, ptr.strength, ptrSpeed,
       ], 0);
       uniformData.set(bands, 12);
 
       const waveBase = 20;
       uniformData.fill(0, waveBase);
-      activeFilm.waves.forEach((w, k) => {
+      live.forEach((w, k) => {
         const at = waveBase + k * 8;
         uniformData[at] = w.dirX;
         uniformData[at + 1] = w.dirY;
         uniformData[at + 2] = w.freq;
         uniformData[at + 3] = (w.phase + w.speed * run) % (Math.PI * 2);
-        uniformData[at + 4] = w.amp;
+        uniformData[at + 4] = w.amp * w.gain;
         uniformData[at + 5] = w.band;
       });
 
-      const ringBase = waveBase + 8 * MAX_WAVES;
+      const ringBase = waveBase + 8 * WAVE_SLOTS;
       rings.forEach((r, j) => {
         const at = ringBase + j * 4;
         uniformData[at] = r.x;
