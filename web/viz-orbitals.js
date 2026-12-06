@@ -92,12 +92,23 @@ fn evalPsi(pos: vec3f) -> PsiSample {
   let dir = vec3f(dTwist.x, dTwist.y, d.z);
 
   // Compact radial envelopes so the full cloud fits well inside the bounding sphere.
+  //
+  // The f envelope did not. It was r^3 e^(-1.52 r): strongest 1.43 out, and
+  // still nearly three quarters of that 2.2 out, where the cloud has been
+  // faded away to nothing. The f shapes (the eight-lobed star, the crown and
+  // the rosette, about one compound in three) were three to five times too
+  // strong there for either glass shell to form, so each was a ball of light
+  // sliced by its nodal planes and cut off by a sphere, and the crown seen
+  // end-on was a plain ball. It now falls away as a Gaussian. At its
+  // strongest, 0.85 out, it is as strong as it was, and where the fade
+  // begins, 1.67 out, the strongest of the shapes is down to the outer
+  // shell's level: the lobes close inside the cloud, as the d shapes' do.
   let breathe = 1.0 / (1.0 + 0.09 * kick + 0.07 * pulse + 0.05 * lowE);
   let rr = r * 1.38 * breathe;
   let nodeFactor = 0.36 + 0.28 * u.compound.z;
   let rP = rr * exp(-rr * 1.15) * (1.0 - nodeFactor * rr);
   let rD = (rr * rr) * exp(-rr * 1.28) * (1.0 - nodeFactor * 0.72 * rr);
-  let rF = (rr * rr * rr) * exp(-rr * 1.52);
+  let rF = 1.07 * (rr * rr * rr) * exp(-1.1 * rr * rr);
 
   // Real spherical harmonics with strong, clean lobe separation.
   let yP = dir.z * 1.6;
