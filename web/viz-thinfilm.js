@@ -49,6 +49,7 @@ struct Uniforms {
   waveCount: f32,
   touch: vec4f,       // xy: pointer in aspect coords, z: strength, w: velocity scale
   bands: array<vec4f, 2>,
+  words: vec4f,       // x, y: how far the words reach in from the top and bottom, z: how much they show
   waves: array<Wave, ${WAVE_SLOTS}>,
   rings: array<Ring, ${MAX_RINGS}>,
 };
@@ -184,9 +185,15 @@ fn fsMain(in: VertexOut) -> @location(0) vec4f {
 
   var col = irid * filmLum + mix(irid, vec3f(0.95, 0.98, 1.0), 0.45) * spec * 0.28 * u.glow;
 
-  // Dim gently near the top and bottom edges so the player and status stay crisp.
-  let fromEdge = min(in.pos.y, u.view.y - in.pos.y) / max(u.view.y, 1.0);
-  let clear = mix(0.12, 1.0, smoothstep(0.0, 0.26, fromEdge));
+  // Dim behind the player and the status so the words stay crisp. The film
+  // used to dim over the outer quarter of the height, whatever the words
+  // took: on a phone held upright the status reaches a fifth of the way up,
+  // where the film was back to four fifths of its brightness, and the grey
+  // words over it could hardly be read. It is now dark as far in as the
+  // words reach and comes up beyond them, and only while they are shown:
+  // with the words faded away for watching, the film fills the screen.
+  let fromWords = min(in.pos.y - u.words.x, u.view.y - u.words.y - in.pos.y) / max(u.view.y, 1.0);
+  let clear = mix(1.0, mix(0.12, 1.0, smoothstep(0.0, 0.2, fromWords)), u.words.z);
   col *= clear;
 
   let mapped = (col * (2.51 * col + 0.03)) / (col * (2.43 * col + 0.59) + 0.14);
@@ -249,8 +256,8 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
   const gpu = await initWebGPU(canvas, { onLost });
   const { device, context, format } = gpu;
 
-  // 8 (header) + 4 (touch) + 8 (bands) + 8*40 (waves) + 4*6 (rings) = 364 floats
-  const uniformData = new Float32Array(20 + 8 * WAVE_SLOTS + 4 * MAX_RINGS);
+  // 8 (header) + 4 (touch) + 8 (bands) + 4 (words) + 8*40 (waves) + 4*6 (rings) = 368 floats
+  const uniformData = new Float32Array(24 + 8 * WAVE_SLOTS + 4 * MAX_RINGS);
   const uniformBuffer = device.createBuffer({
     size: uniformData.byteLength,
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
@@ -352,6 +359,32 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
   });
   gpu.onCleanup(() => pointer.destroy());
 
+  // Where the page's words are: how far the player and the compound's name
+  // reach down from the top, how far the status and the credit reach up from
+  // the bottom, as parts of the height, and how much of them shows (they fade
+  // away while watching and behind the about box). Never more than three
+  // tenths either way, so the open list of visuals does not put out the
+  // film it is there to change.
+  const WORDS_MOST = 0.3;
+  const above = [document.querySelector('audio'), document.getElementById('compound')].filter(Boolean);
+  const below = [document.getElementById('status'), document.getElementById('credit')].filter(Boolean);
+  function wordsReach() {
+    const box = canvas.getBoundingClientRect();
+    const tall = box.height || 1;
+    let top = 0;
+    let bottom = 0;
+    let shown = 0;
+    above.concat(below).forEach((words) => {
+      const at = words.getBoundingClientRect();
+      if (!at.width || !at.height) return;
+      if (above.includes(words)) top = Math.max(top, (at.bottom - box.top) / tall);
+      else bottom = Math.max(bottom, (box.bottom - at.top) / tall);
+      shown = Math.max(shown, Number(getComputedStyle(words).opacity) || 0);
+    });
+    const part = (x) => Math.min(WORDS_MOST, Math.max(0, x));
+    return [part(top), part(bottom), Math.min(1, shown)];
+  }
+
   const askedScale = Number(new URLSearchParams(location.search).get('scale'));
   const fixedScale = askedScale > 0 ? Math.min(1.5, Math.max(0.35, askedScale)) : null;
   let resScale = fixedScale || 1.0;
@@ -436,8 +469,10 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
         tx, ty, ptr.strength, ptrSpeed,
       ], 0);
       uniformData.set(bands, 12);
+      const [wordsTop, wordsBottom, wordsShown] = wordsReach();
+      uniformData.set([wordsTop * height, wordsBottom * height, wordsShown, 0], 20);
 
-      const waveBase = 20;
+      const waveBase = 24;
       uniformData.fill(0, waveBase);
       live.forEach((w, k) => {
         const at = waveBase + k * 8;
