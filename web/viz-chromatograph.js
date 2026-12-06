@@ -332,7 +332,31 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
   const pointer = createPointer(canvas);
   gpu.onCleanup(() => pointer.destroy());
 
+  // The origin line lay 0.16 of the way up the plate whatever its size, and
+  // the words at the foot of the page are as tall on a small screen as on a
+  // large one. On a phone, and in a short window on a laptop, the line and
+  // the spots along it, the brightest thing on the plate, lay behind the
+  // words: the rule went through a line of them like a line struck out.
+  // There the origin is lifted to stand just clear of the words. On a tall
+  // screen it is where it was. The picker opens above the words and is not
+  // counted: opening it does not move the plate.
   const BASELINE = 0.16;
+  const HIGHEST = 0.4;  // in a very short window the plate is still a plate
+  const CLEAR = 14;     // CSS pixels between the words and the spots
+  function originLine() {
+    const words = document.getElementById('status');
+    const tall = canvas.clientHeight;
+    if (!words || !tall) return BASELINE;
+    const list = document.getElementById('visual-list');
+    const box = words.getBoundingClientRect();
+    if (!box.height) return BASELINE;
+    const top = box.top + (list && !list.hidden ? list.offsetHeight : 0);
+    const above = canvas.getBoundingClientRect().bottom - top + CLEAR;
+    return Math.min(HIGHEST, Math.max(BASELINE, above / tall));
+  }
+  let baseline = originLine();
+  let wanted = baseline;
+  let measured = 0; // when the words were last measured, in seconds
 
   function gridFor(cssWidth, cssHeight) {
     const shrink = Math.max(2.6, Math.sqrt((cssWidth * cssHeight) / 160000));
@@ -348,7 +372,7 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
   function buildPlate(w, h) {
     if (plate) plate.buffers.forEach((b) => b.destroy());
     const cells = new Float32Array(w * h * 4);
-    const baseRow = Math.floor(BASELINE * h);
+    const baseRow = Math.floor(baseline * h);
     plateInfo.bands.forEach((b, k) => {
       const cx = b.pos * w;
       const hw = Math.max(2, b.width * w);
@@ -413,6 +437,8 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
     }
     const want = gridFor(canvas.clientWidth, canvas.clientHeight);
     if (!plate || Math.abs(want.w - plate.w) > 0.18 * plate.w || Math.abs(want.h - plate.h) > 0.18 * plate.h) {
+      // A new plate is spotted where its origin will be, not where the last one's was.
+      baseline = wanted = originLine();
       buildPlate(want.w, want.h);
     }
   }
@@ -435,6 +461,13 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
           slowness = 0.03;
         }
       }
+      // The words grow and shrink (a line wraps, the window is turned), so
+      // they are measured again now and then, and the origin eases over.
+      if (time - measured > 0.5) {
+        measured = time;
+        wanted = originLine();
+      }
+      baseline += (wanted - baseline) * Math.min(1, dt * 3);
       fit();
       const { level, kick } = listener.listen(time, dt);
       const ptr = pointer.step(dt);
@@ -461,7 +494,7 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
       uniformData.set([
         plate.w, plate.h, width, height,
         time, dt, flow, flush,
-        plateInfo.bands.length, glow, BASELINE, kick,
+        plateInfo.bands.length, glow, baseline, kick,
         tx, ty, tRadius, ptr.strength,
         tvx, tvy, tHue, ptr.tap,
       ], 0);
