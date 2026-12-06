@@ -39,6 +39,14 @@
     pointer-events: none;
     display: block;
   }
+  /* A finger dragged over a visual stirs it, as a mouse does. On a touch
+     screen it never did: the browser took every drag for a scroll of the
+     page, which has nowhere to scroll to, and after the first move told the
+     visual the touch was over. Only the tap got through. While a visual is
+     drawing, a drag with one finger is the visual's. Two fingers still zoom,
+     and the picker and the about box still scroll. Zoomed in, one finger has
+     to move the page about, so there it is the browser's again. */
+  html[data-visual]:not(.zoomed) { touch-action: pinch-zoom; }
   h1, audio, #compound {
     position: relative;
     z-index: 1;
@@ -821,6 +829,14 @@
   });
   window.addEventListener('pointerdown', stir);
   window.addEventListener('keydown', stir);
+
+  // Zoomed in with two fingers, one finger moves the page about: see the
+  // touch-action rule in the styles.
+  if (window.visualViewport) {
+    const tellZoom = () => root.classList.toggle('zoomed', window.visualViewport.scale > 1.01);
+    window.visualViewport.addEventListener('resize', tellZoom);
+    tellZoom();
+  }
 
   // Keep the screen awake while watching and playing.
   let screenLock = null;
