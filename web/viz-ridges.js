@@ -44,6 +44,16 @@ fn sampleField(ageRow: u32, col: u32) -> vec2f {
   return field[ringRow * ${COLS}u + min(col, ${COLS - 1}u)];
 }
 
+// The range is seen from the front, and the outer side of its first and last
+// hill is hidden behind the same hill a row nearer. Past the hill the ground
+// came back into view, and each line ended in a short dash of its own there,
+// cut off from the rest: a little flight of steps lying loose at either foot
+// of the range. The lines now fade out over the last of their length at each
+// side, as they do into the distance, and the glow under them with them.
+fn sides(uX: f32) -> f32 {
+  return smoothstep(0.02, 0.07, uX) * smoothstep(0.02, 0.07, 1.0 - uX);
+}
+
 fn worldPoint(ageRow: u32, col: u32, height: f32) -> vec3f {
   let uX = f32(col) / f32(${COLS - 1}u);
   let x = (uX * 2.0 - 1.0) * 2.55;
@@ -75,7 +85,7 @@ fn skirtVertex(@builtin(vertex_index) vi: u32, @builtin(instance_index) row: u32
   out.hue = f32(col) / f32(${COLS - 1}u);
   out.edge = select(0.0, 1.0, isTop);
   out.energy = s.y;
-  out.fog = (1.0 - smoothstep(0.45, 0.98, ageNorm)) * smoothstep(0.0, 0.04, ageNorm);
+  out.fog = (1.0 - smoothstep(0.45, 0.98, ageNorm)) * smoothstep(0.0, 0.04, ageNorm) * sides(out.hue);
   return out;
 }
 
@@ -152,7 +162,7 @@ fn crestVertex(@builtin(vertex_index) vi: u32, @builtin(instance_index) row: u32
 
   let hue = f32(colIdx) / f32(${COLS - 1}u);
   let ageNorm = (f32(row) + u.rowFrac) / f32(${ROWS}u);
-  let fog = (1.0 - smoothstep(0.35, 0.98, ageNorm)) * smoothstep(0.0, 0.02, ageNorm);
+  let fog = (1.0 - smoothstep(0.35, 0.98, ageNorm)) * smoothstep(0.0, 0.02, ageNorm) * sides(hue);
 
   let widthPx = u.lineWidth * (0.72 + 0.55 * (1.0 - ageNorm)) * (0.85 + 0.35 * s.y);
   var clip = base;
