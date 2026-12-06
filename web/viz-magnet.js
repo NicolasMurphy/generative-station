@@ -451,11 +451,27 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
       const bars = 0.26;
       const top = css(84);
       const foot = css(36);
-      const unit = Math.max(1, Math.min((0.9 * width) / 2.14, (height - top - foot) / (reach + bars)));
-      const plate = top + (height - top - foot - (reach + bars) * unit) / 2 + reach * unit;
+      let unit = Math.max(1, Math.min((0.9 * width) / 2.14, (height - top - foot) / (reach + bars)));
+      const plateFor = (u) => top + (height - top - foot - (reach + bars) * u) / 2 + reach * u;
+      let plate = plateFor(unit);
       let left = (width - 2.14 * unit) / 2;
-      if (plate > height - css(110)) {
+      const words = height - css(110); // the top of the words at the foot of the page
+      if (plate > words) {
         left = Math.max(left, Math.min(css(372), width - 2.14 * unit - css(12)));
+      } else if (plate + bars * unit > words && width > css(960)) {
+        // The bars hang from the plate down among the words. In a wide window
+        // they all come down to the right of the clocks. In one about a
+        // thousand pixels wide, a tablet on its side, the first of them, the
+        // lowest peak's, came down through the seconds of the on-air clock
+        // and the last figure of the visitor counter. There the instrument
+        // stands a little to the right, so that its first bar is clear of
+        // the clocks, and where the window has no room for that it is drawn
+        // a few per cent smaller. Not in a window of 960 pixels or less,
+        // where the words are laid out differently.
+        const first = 0.07 + 2 * NARROWEST; // from the instrument's left edge, in units
+        unit = Math.max(1, Math.min(unit, (width - css(390)) / (2.14 - first)));
+        plate = plateFor(unit);
+        left = Math.max((width - 2.14 * unit) / 2, css(378) - first * unit);
       }
       return { slit: [left + 0.07 * unit, plate], along: [unit, 0], away: [0, -unit], unit, bars };
     }
