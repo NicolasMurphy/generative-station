@@ -19,6 +19,8 @@ import {
 const ROWS = 68;
 const COLS = 180;
 const ROW_INTERVAL = 0.055; // seconds between recorded history slices
+const RIPPLE_FULL = 0.12;   // a hill this high carries the whole ripple
+const PLAIN = 0.02;         // a hill this low has half given its band up to the plain's
 
 const SHADER = /* wgsl */ `
 struct Uniforms {
@@ -300,14 +302,18 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
         const mt = info.mountains[m];
         const d = (u - mt.x) / mt.sigma;
         const g = Math.exp(-0.5 * d * d) * mt.amp;
-        if (g > 0.001) {
-          h = Math.max(h, g) + 0.18 * Math.min(h, g);
-          bSum += mt.band * g;
-          bw += g;
-        }
+        if (g > 0.001) h = Math.max(h, g) + 0.18 * Math.min(h, g);
+        bSum += mt.band * g;
+        bw += g;
       }
       targetProfile[c] = Math.min(1.15, h) * border;
-      targetBands[c] = bw > 0 ? bSum / bw : u;
+      // A hill listens to the band its peak sounds in, and the plain to the
+      // band it lies under. The one used to give way to the other all at once,
+      // where the hill had sunk to a thousandth of its height: the two bands
+      // are seldom equally loud, so a line ran along the ground at the foot of
+      // every hill, brighter on one side than on the other. The plain's band
+      // now comes in by degrees as the hill dies away.
+      targetBands[c] = (bSum + PLAIN * u) / (bw + PLAIN);
     }
     if (snap) currentProfile.set(targetProfile);
   }
@@ -323,10 +329,16 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
       const u = c / (COLS - 1);
       const prof = currentProfile[c];
       const e = listener.bandEnergy(targetBands[c]);
-      // Subtle organic ridge modulation so quiet sections stay alive.
-      const ripple = 0.025 * Math.sin(u * 26 + time * 1.3) * Math.cos(u * 11 - time * 0.8);
+      // Subtle organic ridge modulation so quiet sections stay alive. It is
+      // for the hills and leaves the plain flat. It used to come on whole
+      // where a hill had risen a little way, as high there as the hill itself,
+      // and every line had a step in it at the foot of every hill, up or down
+      // as the ripple went. It now grows with the hill from nothing.
+      const rise = Math.min(1, prof / RIPPLE_FULL);
+      const ripple = 0.025 * rise * rise * (3 - 2 * rise)
+        * Math.sin(u * 26 + time * 1.3) * Math.cos(u * 11 - time * 0.8);
       const tapLift = tapWave * Math.exp(-Math.pow((u - tapPos) / 0.085, 2)) * 0.42;
-      const elevation = Math.max(0, prof * (0.45 + 0.95 * e + 0.35 * kick) + (prof > 0.04 ? ripple : 0) + tapLift);
+      const elevation = Math.max(0, prof * (0.45 + 0.95 * e + 0.35 * kick) + ripple + tapLift);
       const energyGlow = Math.min(1.6, 0.2 + 1.15 * e + 0.6 * kick + 0.9 * tapLift + 0.25 * level);
       fieldData[base + c * 2] = elevation;
       fieldData[base + c * 2 + 1] = energyGlow;
