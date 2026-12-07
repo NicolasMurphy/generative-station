@@ -127,7 +127,14 @@ fn thicknessAt(p: vec2f) -> f32 {
     d += dimple * 55.0 * sin(sqrt(r2) * 22.0 - t * 6.0);
   }
 
-  return max(80.0, d);
+  // The film is never thinner than 80 nm. It used to stop dead there: where
+  // the waves took it lower it was cut off flat, and the flat showed as a
+  // dull grey patch with a hard, jagged edge, punched out of the brightest
+  // part of the film. It now levels off towards 80 nm, so a thin place
+  // fades into grey the way the rest of the film changes colour. Written so
+  // that a very thick film does not overflow.
+  let over = (d - 80.0) / 40.0;
+  return 80.0 + 40.0 * (max(over, 0.0) + log(1.0 + exp(-abs(over))));
 }
 
 // Physical thin-film interference reflectance integrated across 6 visible
