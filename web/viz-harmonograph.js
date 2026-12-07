@@ -2,9 +2,10 @@
 //
 // The compound's four strongest peaks select near-harmonic frequency ratios
 // and amplitudes for four coupled pendulums. Their motion weaves a luminous
-// guilloché engraving onto a dark HDR ink plate over ~55 seconds before
-// slowly fading into the next phase. Audio re-excites the pendulums and
-// brightens the nib; dragging gently bends the pendulum off its path.
+// guilloché engraving onto a dark HDR ink plate over ~55 seconds of the
+// pendulums' time (a dozen of ours) before fading into the next phase. Audio
+// re-excites the pendulums and brightens the nib; dragging gently bends the
+// pendulum off its path.
 //
 // start(canvas, analyser, { getCompound, onLost }) draws until the returned
 // stop() is called. Throws if WebGPU is unavailable.
@@ -17,6 +18,17 @@ import {
 
 const MAX_SEGMENTS = 3200; // cap per frame (accommodates smooth initial pre-trace)
 const CYCLE_SECONDS = 56;
+// How fast the ink on the plate fades, for each second of the pendulums' time.
+//
+// The pen runs at four and more of the pendulums' seconds to one of ours,
+// faster with the sound, and the plate used to fade by our seconds: a quarter
+// as fast as the figure drawn at the start, which fades by the pendulums',
+// was made for. A minute in, the ink of four or five figures lay on the plate at
+// once, each begun from a different phase, and the lace the visual opens
+// with had become a ball of yarn. A compound that had gone stayed in it for
+// a minute more. The plate now fades as the pen moves: what shows is the last
+// few swings, as at the start, and one figure gives way to the next.
+const INK_FADE = 0.042;
 // Classic harmonograph intervals: snapping peak ratios gently near small
 // integer ratios produces intricate woven envelopes rather than chaotic loops.
 const HARMONIC_RATIOS = [1.0, 1.25, 4 / 3, 1.5, 5 / 3, 2.0, 2.5, 3.0, 4.0];
@@ -544,7 +556,7 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
         cycleAge += stepDt;
         const cur = evalPendulum(simTime, cycleAge, energies, pulseKick, nudgeX, nudgeY);
         const speed = Math.hypot(cur.x - prevPt.x, cur.y - prevPt.y) / stepDt;
-        const ageFade = isPretrace ? Math.exp(-0.04 * (totalAdvance - i * stepDt)) : 1.0;
+        const ageFade = isPretrace ? Math.exp(-INK_FADE * (totalAdvance - i * stepDt)) : 1.0;
         const inkWeight = (0.20 + 0.16 * level + 0.22 * pulseKick) * ageFade / (0.65 + 0.35 * speed);
         const widthScale = 0.95 + 0.45 * pulseKick + 0.25 * level;
         segmentData.set([
@@ -562,10 +574,10 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
       const side = Math.min(width, height) / REACH;
       const scaleX = side / width;
       const scaleY = side / height;
-      const fadeRate = 0.042 + 0.85 * fadeBoost;
       // Accumulate fade until >= 0.008 (~8 fp16 ULPs) so high-refresh displays
-      // (120/144/240 Hz) never stall against rgba16float rounding.
-      fadeDebt += fadeRate * dt;
+      // (120/144/240 Hz) never stall against rgba16float rounding. The figure
+      // drawn all at once is laid over the plate as it is, already faded.
+      fadeDebt += INK_FADE * (isPretrace ? 0 : totalAdvance) + 0.85 * fadeBoost * dt;
       const doFade = !needsClear && fadeDebt >= 0.008;
       const fadeFactor = doFade ? Math.exp(-fadeDebt) : 1.0;
       if (doFade) fadeDebt = 0;
