@@ -21,6 +21,21 @@ const COLS = 180;
 const ROW_INTERVAL = 0.055; // seconds between recorded history slices
 const RIPPLE_FULL = 0.12;   // a hill this high carries the whole ripple
 const PLAIN = 0.02;         // a hill this low has half given its band up to the plain's
+const CEILING = 1.15;       // no hill stands higher than this
+const SHOULDER = 0.9;       // a hill lower than this is not held down at all
+
+// Peaks that stand close together pile up into one hill, and a hill may only
+// be so high. It used to be cut off at that height: a strong peak with a few
+// neighbours made a table, flat across the top with a hard corner at either
+// end, and every line over it was a straight bar, on the tallest and
+// brightest hill of the range. A hill now leans over towards the ceiling and
+// never reaches it, so the top of a pile is round like the top of any other
+// hill. One peak standing by itself is a hundredth lower than it was.
+function heldDown(h) {
+  if (h <= SHOULDER) return h;
+  const room = CEILING - SHOULDER;
+  return SHOULDER + room * (1 - Math.exp(-(h - SHOULDER) / room));
+}
 
 const SHADER = /* wgsl */ `
 struct Uniforms {
@@ -306,7 +321,7 @@ export async function start(canvas, analyser, { getCompound = () => null, onLost
         bSum += mt.band * g;
         bw += g;
       }
-      targetProfile[c] = Math.min(1.15, h) * border;
+      targetProfile[c] = heldDown(h) * border;
       // A hill listens to the band its peak sounds in, and the plain to the
       // band it lies under. The one used to give way to the other all at once,
       // where the hill had sunk to a thousandth of its height: the two bands
