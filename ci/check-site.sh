@@ -45,6 +45,18 @@ for path in /icon.svg /icon-32.png /icon-180.png /icon-512.png "$card"; do
     esac
 done
 
+# The page and the visuals change and keep their names, so a browser has to
+# ask each time whether what it holds is still current. Left to itself it
+# keeps them for hours or days, and a reload brings a new page with old
+# visuals.
+for path in / /viz-common.js; do
+    cache=$(curl -s -o /dev/null -m 20 -D - "$site$path" | tr -d '\r' | grep -i '^cache-control:' || true)
+    case "$cache" in
+        *no-cache*) ;;
+        *) fail "a browser may keep $path without asking again (${cache:-no Cache-Control})" ;;
+    esac
+done
+
 # 128 kbit/s is 16 kB a second, plus Icecast's burst on connect.
 bytes=$(curl -s -m 5 "$site/stream" 2>/dev/null | wc -c) || true
 [ "$bytes" -gt 20000 ] || fail "/stream delivered only $bytes bytes in 5 s"

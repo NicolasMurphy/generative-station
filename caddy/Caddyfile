@@ -17,6 +17,15 @@
         encode zstd gzip
         # the file name carries the version, so it can be cached for good
         header /vendor/* Cache-Control "public, max-age=31536000, immutable"
+        # The page and the visuals keep their names when they change. Sent
+        # with nothing said about caching, a browser kept them for a tenth
+        # of their age without asking again: someone who came back after a
+        # change got the old page for hours or days, and a reload asked
+        # for the page but not for the visuals, so the new page could run
+        # with old ones. The browser now asks every time, and is told in a
+        # few bytes when what it has is still current.
+        @unversioned not path /vendor/*
+        header @unversioned Cache-Control no-cache
         file_server
     }
 }
