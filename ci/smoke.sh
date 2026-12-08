@@ -116,7 +116,7 @@ echo "   counted once per address, and kept across a picker restart"
 
 echo "== the same page straight from Icecast (local runs use port 8000)"
 curl -fsS -m 10 http://127.0.0.1:8000/ | grep -q '<title>' || fail "Icecast does not serve the page at /"
-for path in "$script" /viz-common.js /viz-bloom.js /viz-sand.js /viz-reaction.js /viz-pool.js /viz-magnet.js /viz-crystal.js /viz-harmonograph.js /viz-orbitals.js /viz-chromatograph.js /viz-thinfilm.js /viz-ridges.js /viz-rings.js; do
+for path in "$script" /viz-common.js /viz-bloom.js /viz-pool.js /viz-crystal.js /viz-thinfilm.js /viz-rings.js; do
     direct=$(curl -s -o /dev/null -m 10 -w '%{content_type}' "http://127.0.0.1:8000$path" || true)
     case "$direct" in
         *javascript*) ;;

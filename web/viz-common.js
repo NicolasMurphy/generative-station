@@ -112,7 +112,7 @@ export function assignByShare(shares, count) {
 //
 // The swell used to come on all at once, and the bass leaping up from nothing
 // was taken for a kick at full strength: two seconds after a visual started
-// with no sound, and two seconds after a pause, the sand jumped, the bloom
+// with no sound, and two seconds after a pause, the bloom
 // burst and the film threw a ring, for a beat that was never played. A
 // visual that starts with no sound now starts in the swell, a sound that
 // stops gives way to it over a few seconds, and the swell is never a kick.

@@ -47,27 +47,18 @@ Shows the current compound, uptime, listener count and a visit counter.
 
 - **Playback** connects on play, and reconnects after a pause of more than a few seconds, so you always hear what's live. It also reconnects automatically if the stream drops or stalls silently, and keeps trying if the stream is down when play is pressed. Space plays and pauses.
 - **About** (`a`): what the station is, plus the current compound's spectrum.
-- **Sleep timer** (`s`): 15, 30, 60 or 90 minutes, then fades out and pauses.
 - **Media session**: the compound's name and spectrum show on lock screens and media controls.
 - **Fullscreen** (`f`): the UI fades out when idle, and the screen stays awake while playing. On iPhone this is **hide words** instead.
-- **Tour** (`t`): changes visual every five minutes.
 - **Change visual** (`v` steps to the next one).
 
 ### Visuals
 
-The WebGPU visuals draw from the compound's peaks before anything plays, and react to the audio once it does. Peaks are coloured warm (low) to blue (high). Touching or dragging on empty background gently perturbs each visual (stirring ripples, scattering sand, nudging camera orbits, deflecting pendulums or fields).
+The WebGPU visuals draw from the compound's peaks before anything plays, and react to the audio once it does. Peaks are coloured warm (low) to blue (high). Touching or dragging on empty background gently perturbs each visual (stirring ripples, nudging the camera's orbit, swirling the film).
 
 - **bloom**: each peak is a ring of GPU particles.
-- **sand**: Chladni figures, one plate mode per peak.
-- **reaction**: Gray-Scott reaction-diffusion with parameters set by the spectrum.
 - **pool**: caustics from one ripple per peak.
-- **magnet**: a magnetic-sector mass spectrometer, one ion beam per peak.
 - **crystal**: raymarched procedural crystal (kaleidoscopic IFS) shaped by the spectrum.
-- **harmonograph**: a damped multi-pendulum ink plotter driven by the strongest peak ratios.
-- **orbitals**: volumetric raymarched quantum electron clouds blended from spherical harmonics.
-- **chromatograph**: capillary separation plumes diffusing up a porous silica plate.
 - **thin-film**: iridescent soap-film optical interference from capillary waves and Marangoni swirl.
-- **ridges**: 3D spectral topographic waterfall receding into depth.
 - **rings** (WebGL, three.js): spectrum bars from the audio. The fallback for browsers without WebGPU.
 
 ---

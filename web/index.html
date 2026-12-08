@@ -137,15 +137,14 @@
     #visual-part:not([hidden]) { display: block; }
     #visual-part:not([hidden]) + #watch-part::before { content: none; }
   }
-  #visual-part:not([hidden]) ~ #sleep-part::before,
-  #watch-part:not(.words-only) ~ #sleep-part::before,
-  html[data-visual] #watch-part ~ #sleep-part::before { content: ' · '; }
+  #visual-part:not([hidden]) ~ #about-part::before,
+  #watch-part:not(.words-only) ~ #about-part::before,
+  html[data-visual] #watch-part ~ #about-part::before { content: ' · '; }
   /* "hide words" (iPhone) is pointless until a visual is drawing. */
   html:not([data-visual]) #watch-part.words-only { display: none; }
   @media (max-width: 640px) {
-    html:not([data-visual]) #watch-part.words-only ~ #sleep-part::before { content: none; }
+    html:not([data-visual]) #watch-part.words-only ~ #about-part::before { content: none; }
   }
-  #about-part::before { content: ' · '; }
   /* About dialog, drawn over the visual. */
   #about {
     box-sizing: border-box;
@@ -227,16 +226,9 @@
 <body>
 <canvas id="viz" class="viz"></canvas>
 <canvas id="viz-gpu" class="viz"></canvas>
-<canvas id="viz-sand" class="viz"></canvas>
-<canvas id="viz-reaction" class="viz"></canvas>
 <canvas id="viz-pool" class="viz"></canvas>
-<canvas id="viz-magnet" class="viz"></canvas>
 <canvas id="viz-crystal" class="viz"></canvas>
-<canvas id="viz-harmonograph" class="viz"></canvas>
-<canvas id="viz-orbitals" class="viz"></canvas>
-<canvas id="viz-chromatograph" class="viz"></canvas>
 <canvas id="viz-thinfilm" class="viz"></canvas>
-<canvas id="viz-ridges" class="viz"></canvas>
 <audio controls preload="none" src="/stream"></audio>
 <p id="compound">awaiting compound</p>
 <div id="status">
@@ -244,7 +236,7 @@
   <div id="run-line" hidden>this run · <b id="this-run"></b></div>
   <div><span id="listeners-line" hidden><b id="listeners"></b> listening now · </span><span id="visits-line" hidden>visitors <span id="visits"></span></span></div>
   <div id="visual-list" hidden></div>
-  <div><span id="visual-part" hidden><button id="visual-switch" type="button" title="choose a visual by name" aria-expanded="false" aria-controls="visual-list">change visual</button><span class="key"> (v)</span> · <button id="tour-switch" type="button" title="change visual every five minutes">tour</button><span class="key"> (t)</span></span><span id="watch-part"><button id="watch-switch" type="button">fullscreen</button><span class="key"> (f)</span></span><span id="sleep-part"><button id="sleep-switch" type="button" title="stop the sound after 15, 30, 60 or 90 minutes">sleep timer</button><span class="key"> (s)</span></span><span id="about-part" hidden><button id="about-switch" type="button" title="about the station">about</button><span class="key"> (a)</span></span></div>
+  <div><span id="visual-part" hidden><button id="visual-switch" type="button" title="choose a visual by name" aria-expanded="false" aria-controls="visual-list">change visual</button><span class="key"> (v)</span></span><span id="watch-part"><button id="watch-switch" type="button">fullscreen</button><span class="key"> (f)</span></span><span id="about-part" hidden><button id="about-switch" type="button" title="about the station">about</button><span class="key"> (a)</span></span></div>
 </div>
 <!-- In a new tab, like the links in the about dialog, so the sound keeps playing. -->
 <div id="credit">Made with love using <a href="https://claude.com/claude-code" target="_blank" rel="noopener">Claude Code</a></div>
@@ -579,11 +571,8 @@
   // With Caps Lock on a letter arrives as a capital, and none of the letter
   // keys did anything. A letter is the same key in either case.
   //
-  // With the about box open the controls are hidden behind it, and "s", "t"
-  // and "v" went on working all the same: a sleep timer was set, or the tour
-  // started, with nothing on the screen to say so, and the sound stopped a
-  // quarter of an hour later for no reason anyone had seen. While the box is
-  // open those three do nothing. "a" still closes it and "f" can be seen.
+  // With the about box open the controls are hidden behind it, so "v" does
+  // nothing while it is open. "a" still closes it and "f" can be seen.
   const letter = (e) => (typeof e.key === 'string' ? e.key.toLowerCase() : '');
   const reading = () => Boolean(document.querySelector('dialog[open]'));
   let tabbedAt = -Infinity;
@@ -605,7 +594,7 @@
   player.addEventListener('volumechange', freeKeys);
   // The page's own buttons and links kept the focus after a click as well,
   // and space was then theirs: with the about box closed again, space opened
-  // it again, and after a click on "sleep timer" it moved the timer on. So a
+  // it again. So a
   // click with a mouse leaves the focus on nothing. A click made from the
   // keyboard (its detail is 0) leaves it where it is: someone tabbing through
   // the buttons keeps their place. Before the button's own listener, so that
@@ -622,68 +611,6 @@
     e.preventDefault(); // no scrolling
     if (player.paused) player.play().catch(() => {});
     else player.pause();
-  });
-
-  // Sleep timer. Each press cycles 15 → 30 → 60 → 90 → off. Fades out over
-  // the last 20s (iOS ignores volume, so it just stops), then pauses.
-  const SLEEP_MINUTES = [15, 30, 60, 90];
-  const SLEEP_FADE = 20000;
-  const sleepSwitch = byId('sleep-switch');
-  let sleepStep = -1;    // index into SLEEP_MINUTES, or -1
-  let sleepAt = null;    // when to stop
-  let sleepTimer = null;
-  let fadedFrom = null;  // the user's volume, saved during the fade
-  function showSleep() {
-    const s = sleepAt === null ? 0 : Math.max(0, Math.ceil((sleepAt - Date.now()) / 1000));
-    const says = sleepAt === null ? 'sleep timer' : 'sleep ' + Math.floor(s / 60) + ':' + two(s % 60);
-    if (sleepSwitch.textContent !== says) sleepSwitch.textContent = says;
-  }
-  function endFade() {
-    if (fadedFrom === null) return;
-    player.volume = fadedFrom;
-    fadedFrom = null;
-  }
-  function tickSleep() {
-    if (sleepAt === null) return;
-    const left = sleepAt - Date.now();
-    if (left > 0) {
-      if (left >= SLEEP_FADE || player.paused) {
-        endFade();
-      } else {
-        if (fadedFrom === null) fadedFrom = player.volume;
-        // Quadratic, so it sounds even.
-        try { player.volume = fadedFrom * Math.pow(left / SLEEP_FADE, 2); } catch (e) {}
-      }
-      showSleep();
-      return;
-    }
-    setSleep(-1, true);
-    // Make sure no pending or later reconnect brings the sound back.
-    if (listening || !player.paused) pausedAt = Date.now();
-    listening = false;
-    starting = false;
-    clearTimeout(retryTimer);
-    retryTimer = null;
-    if (!player.paused) player.pause();
-  }
-  function setSleep(step, asleep) {
-    sleepStep = step;
-    sleepAt = step < 0 ? null : Date.now() + SLEEP_MINUTES[step] * 60000;
-    clearInterval(sleepTimer);
-    sleepTimer = sleepAt === null ? null : setInterval(tickSleep, 200);
-    // Restore volume, but after the pause when the timer fired, so it isn't heard.
-    if (asleep) setTimeout(endFade, 500);
-    else endFade();
-    showSleep();
-  }
-  function stepSleep() {
-    setSleep(sleepStep + 1 < SLEEP_MINUTES.length ? sleepStep + 1 : -1);
-  }
-  // Background tabs throttle intervals; timeupdate keeps firing while playing.
-  player.addEventListener('timeupdate', tickSleep);
-  sleepSwitch.addEventListener('click', stepSleep);
-  window.addEventListener('keydown', (e) => {
-    if (letter(e) === 's' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && !reading()) stepSleep();
   });
 
   // About dialog (button or "a"). Shows the current compound's spectrum and
@@ -872,21 +799,13 @@
   const audio = document.querySelector('audio');
   const visuals = {
     bloom: { canvas: document.getElementById('viz-gpu'), module: '/viz-bloom.js' },
-    sand: { canvas: document.getElementById('viz-sand'), module: '/viz-sand.js' },
-    reaction: { canvas: document.getElementById('viz-reaction'), module: '/viz-reaction.js' },
     pool: { canvas: document.getElementById('viz-pool'), module: '/viz-pool.js' },
-    magnet: { canvas: document.getElementById('viz-magnet'), module: '/viz-magnet.js' },
     crystal: { canvas: document.getElementById('viz-crystal'), module: '/viz-crystal.js' },
-    harmonograph: { canvas: document.getElementById('viz-harmonograph'), module: '/viz-harmonograph.js' },
-    orbitals: { canvas: document.getElementById('viz-orbitals'), module: '/viz-orbitals.js' },
-    chromatograph: { canvas: document.getElementById('viz-chromatograph'), module: '/viz-chromatograph.js' },
     'thin-film': { canvas: document.getElementById('viz-thinfilm'), module: '/viz-thinfilm.js' },
-    ridges: { canvas: document.getElementById('viz-ridges'), module: '/viz-ridges.js' },
     rings: { canvas: document.getElementById('viz'), module: '/viz-rings.js' },
   };
-  const order = (navigator.gpu
-    ? ['bloom', 'sand', 'reaction', 'pool', 'magnet', 'crystal', 'harmonograph', 'orbitals', 'chromatograph', 'thin-film', 'ridges']
-    : []).concat(['rings']);
+  // "rings" is offered only where none of the others can draw.
+  const order = navigator.gpu ? ['bloom', 'pool', 'crystal', 'thin-film'] : ['rings'];
   let started = false; // audio graph created (needs a user gesture)
   let analyser = null;
   let current = null;
@@ -1027,7 +946,6 @@
       if (!remaining.length) {
         visualPart.hidden = true;
         setList(false);
-        setTour(false, false);
       }
       switching = false;
       heading = null;
@@ -1052,8 +970,6 @@
   function change(next) {
     if (switching || !next) return;
     try { localStorage.setItem('gs-visual', next); } catch (e) {}
-    tourLeft = TOUR_EVERY; // reset the tour countdown on any change
-    showTour();
     return show(next);
   }
   const drawn = () => order.filter((name) => name !== 'rings');
@@ -1113,76 +1029,15 @@
   });
   window.addEventListener('station-settle', () => setList(false));
 
-  // Tour: advance to the next visual every five minutes, skipping "rings"
-  // (blank while paused). Only counts time while the tab is visible. Fades
-  // the old visual out first. Remembered in localStorage.
-  const TOUR_EVERY = 5 * 60000;
-  const TOUR_FADE = 1800; // matches the canvas opacity transition in CSS
-  const tourSwitch = document.getElementById('tour-switch');
-  let touring = false;
-  let tourLeft = TOUR_EVERY; // visible time until the next visual
-  let tourLooked = 0;        // last tick
-  let tourTimer = null;
-  let tourMoving = false;    // fade-out in progress
-  function showTour() {
-    const s = Math.max(0, Math.ceil(tourLeft / 1000));
-    const says = touring
-      ? 'next in ' + Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0')
-      : 'tour';
-    if (tourSwitch.textContent !== says) tourSwitch.textContent = says;
-  }
-  async function tourOn() {
-    const from = current;
-    tourMoving = true;
-    try {
-      visuals[from].canvas.style.opacity = '0';
-      await new Promise((resolve) => setTimeout(resolve, TOUR_FADE));
-      // Unless the tour was stopped or the visual changed meanwhile.
-      if (touring && current === from) await change(after(drawn()));
-    } finally {
-      tourMoving = false;
-      // If we didn't switch, fade the current one back in.
-      if (current === from && handle) visuals[from].canvas.style.opacity = '1';
-    }
-  }
-  function tickTour() {
-    const now = performance.now();
-    const looked = Math.min(now - tourLooked, 1500);
-    tourLooked = now;
-    if (document.hidden || !current || switching || tourMoving) return;
-    tourLeft -= looked;
-    if (tourLeft <= 0) {
-      tourLeft = TOUR_EVERY;
-      if (after(drawn())) tourOn();
-    }
-    showTour();
-  }
-  function setTour(on, remember) {
-    touring = on;
-    tourLeft = TOUR_EVERY;
-    tourLooked = performance.now();
-    clearInterval(tourTimer);
-    tourTimer = on ? setInterval(tickTour, 500) : null;
-    if (remember) {
-      try {
-        if (on) localStorage.setItem('gs-tour', '1');
-        else localStorage.removeItem('gs-tour');
-      } catch (e) {}
-    }
-    showTour();
-  }
-  try { if (navigator.gpu && localStorage.getItem('gs-tour')) setTour(true, false); } catch (e) {}
-
   // A browser can have WebGPU but no GPU it will use (hardware acceleration
-  // off, an unsupported driver). Then only "rings" can draw, so no picker
-  // and no tour, the same as a browser without WebGPU.
+  // off, an unsupported driver). Then only "rings" can draw, so no picker,
+  // the same as a browser without WebGPU.
   const gpuChecked = (navigator.gpu ? navigator.gpu.requestAdapter().catch(() => null) : Promise.resolve(null))
     .then((adapter) => {
       if (adapter || !navigator.gpu) return;
       order.splice(0, order.length, 'rings');
       visualPart.hidden = true;
       setList(false);
-      setTour(false, false);
     });
 
   // Start the visual before play, unless the user prefers reduced motion.
@@ -1232,15 +1087,13 @@
   // No WebGPU means only "rings", so no picker.
   visualPart.hidden = !navigator.gpu;
   visualSwitch.addEventListener('click', () => setList(visualList.hidden));
-  tourSwitch.addEventListener('click', () => setTour(!touring, true));
   window.addEventListener('keydown', (e) => {
     if (e.repeat || e.ctrlKey || e.metaKey || e.altKey || visualPart.hidden) return;
     // Capitals too: Caps Lock may be on.
     const key = typeof e.key === 'string' ? e.key.toLowerCase() : '';
-    // Not behind the about box, where neither could be seen to happen.
+    // Not behind the about box, where it could not be seen to happen.
     const covered = Boolean(document.querySelector('dialog[open]'));
     if (key === 'v' && !covered) switchVisual();
-    if (key === 't' && !covered) setTour(!touring, true);
     if (e.key === 'Escape') setList(false);
   });
 </script>

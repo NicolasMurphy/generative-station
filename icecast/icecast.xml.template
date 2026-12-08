@@ -53,16 +53,9 @@
         <alias source="/viz-common.js" destination="/custom/viz-common.js"/>
         <alias source="/viz-rings.js" destination="/custom/viz-rings.js"/>
         <alias source="/viz-bloom.js" destination="/custom/viz-bloom.js"/>
-        <alias source="/viz-sand.js" destination="/custom/viz-sand.js"/>
-        <alias source="/viz-reaction.js" destination="/custom/viz-reaction.js"/>
         <alias source="/viz-pool.js" destination="/custom/viz-pool.js"/>
-        <alias source="/viz-magnet.js" destination="/custom/viz-magnet.js"/>
         <alias source="/viz-crystal.js" destination="/custom/viz-crystal.js"/>
-        <alias source="/viz-harmonograph.js" destination="/custom/viz-harmonograph.js"/>
-        <alias source="/viz-orbitals.js" destination="/custom/viz-orbitals.js"/>
-        <alias source="/viz-chromatograph.js" destination="/custom/viz-chromatograph.js"/>
         <alias source="/viz-thinfilm.js" destination="/custom/viz-thinfilm.js"/>
-        <alias source="/viz-ridges.js" destination="/custom/viz-ridges.js"/>
     </paths>
 
     <logging>
