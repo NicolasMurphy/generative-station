@@ -125,8 +125,17 @@ fn mapCrystal(pos: vec3f) -> MapResult {
     if (p.x - p.z < 0.0) { p = p.zyx; }
     if (p.y - p.z < 0.0) { p = p.xzy; }
 
-    let a1 = angleA + twist * fi + 0.08 * be * (0.4 + pw);
-    let a2 = angleB - twist * 0.6 * fi + 0.06 * be;
+    // The folds only meet in one body while the second turn is large
+    // enough for the first. A compound could set the first wide and the
+    // second near nothing (one strong peak can do it), and the crystal was
+    // then no crystal: a haze of orange specks, or lumps drifting apart, for
+    // as long as the compound stayed. Others fell apart only when the slow
+    // sway of the angles or a loud passage carried them over. The first
+    // turn now stops short of where no second turn holds the body together,
+    // and the second is never less than the first needs. A compound whose
+    // angles were sound to begin with is folded as before.
+    let a1 = min(angleA + twist * fi + 0.08 * be * (0.4 + pw), 0.75);
+    let a2 = max(angleB - twist * 0.6 * fi + 0.06 * be, 0.66 * (a1 - 0.29));
     let r1 = rot2(p.xy, a1);
     p = vec3f(r1.x, r1.y, p.z);
     let r2 = rot2(p.yz, a2);
